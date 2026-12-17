@@ -149,5 +149,7 @@ bool b67_plcp_he_tb_trig(struct ieee80211_rx_status *status,
 enum b67_ppdu b67_plcp_parse(const u8 *phy, unsigned int len,
 			     struct ieee80211_rx_status *status,
 			     struct b67_rtap *rtap);
+bool b67_plcp_ac(const u8 *plcp, unsigned int kind, unsigned int len,
+		 struct ieee80211_rx_status *status);
 
 #endif /* B67_PLCP_H_ */

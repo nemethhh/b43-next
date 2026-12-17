@@ -117,15 +117,16 @@ static bool b67_plcp_cck(const u8 *phy, unsigned int len,
 	return false;
 }
 
-static bool b67_plcp_ht(const u8 *phy, unsigned int len,
+/* The six bytes of an HT-SIG or a VHT-SIG-A */
+static u64 b67_sig(const u8 *p)
+{
+	return get_unaligned_le32(p) | (u64)get_unaligned_le16(p + 4) << 32;
+}
+
+static bool b67_plcp_ht(u64 sig, unsigned int len,
 			struct ieee80211_rx_status *status)
 {
-	u64 sig = get_unaligned_le32(&phy[B67_PHY_SIG]) |
-		  (u64)get_unaligned_le16(&phy[B67_PHY_SIG + 4]) << 32;
-	unsigned int rate, length;
-
-	if (!b67_lsig(&phy[B67_PHY_LSIG], &rate, &length) ||
-	    !(sig & B67_HT_RESERVED) || (sig & B67_HT_TAIL) ||
+	if (!(sig & B67_HT_RESERVED) || (sig & B67_HT_TAIL) ||
 	    b67_sig_crc(sig, B67_HT_VHT_CRC_OFS) !=
 	    FIELD_GET(B67_HT_VHT_CRC, sig) ||
 	    FIELD_GET(B67_HT_MCS, sig) > 76)
@@ -151,19 +152,15 @@ static const u8 b67_bws[] = {
 	RATE_INFO_BW_20, RATE_INFO_BW_40, RATE_INFO_BW_80, RATE_INFO_BW_160,
 };
 
-static bool b67_plcp_vht_su(const u8 *phy,
-			    struct ieee80211_rx_status *status)
+static bool b67_plcp_vht_su(u64 sig, struct ieee80211_rx_status *status)
 {
-	u64 sig = get_unaligned_le32(&phy[B67_PHY_SIG]) |
-		  (u64)get_unaligned_le16(&phy[B67_PHY_SIG + 4]) << 32;
-	unsigned int rate, length, group, nsts;
+	unsigned int group, nsts;
 	bool stbc = sig & B67_VHT_STBC;
 
 	/* Group 0 is an SU PPDU to an AP, 63 one from an AP */
 	group = FIELD_GET(B67_VHT_GROUP, sig);
 	nsts = FIELD_GET(B67_VHT_NSTS, sig) + 1;
-	if (!b67_lsig(&phy[B67_PHY_LSIG], &rate, &length) ||
-	    (group && group != 63) || !(sig & B67_VHT_RESERVED1) ||
+	if ((group && group != 63) || !(sig & B67_VHT_RESERVED1) ||
 	    !(sig & B67_VHT_RESERVED2) || !(sig & B67_VHT_RESERVED3) ||
 	    (sig & B67_VHT_TAIL) ||
 	    b67_sig_crc(sig, B67_HT_VHT_CRC_OFS) !=
@@ -481,12 +478,14 @@ enum b67_ppdu b67_plcp_parse(const u8 *phy, unsigned int len,
 			status->rate_idx += B67_RATES_CCK;
 		return B67_PPDU_LEGACY;
 	case B67_PHY_KIND_HT:
-		if (!b67_plcp_ht(phy, len, status))
+		if (!b67_lsig(&phy[B67_PHY_LSIG], &rate, &length) ||
+		    !b67_plcp_ht(b67_sig(&phy[B67_PHY_SIG]), len, status))
 			break;
 		ppdu = B67_PPDU_HT;
 		goto lsig;
 	case B67_PHY_KIND_VHT:
-		if (!b67_plcp_vht_su(phy, status))
+		if (!b67_lsig(&phy[B67_PHY_LSIG], &rate, &length) ||
+		    !b67_plcp_vht_su(b67_sig(&phy[B67_PHY_SIG]), status))
 			break;
 		ppdu = B67_PPDU_VHT_SU;
 		goto lsig;
@@ -515,4 +514,29 @@ enum b67_ppdu b67_plcp_parse(const u8 *phy, unsigned int len,
 lsig:
 	b67_plcp_lsig(phy, status, &rtap->lsig);
 	return ppdu;
+}
+
+/*
+ * As b67_plcp_parse(), of the AC-PHY: @plcp is the six bytes before the
+ * frame, without the L-SIG of an HT or VHT PPDU, and @kind the frame type of
+ * PHY RX status 0, which has the same numbers. False if the rate is not known.
+ */
+bool b67_plcp_ac(const u8 *plcp, unsigned int kind, unsigned int len,
+		 struct ieee80211_rx_status *status)
+{
+	unsigned int rate, length;
+
+	switch (kind) {
+	case B67_PHY_KIND_LEGACY:
+		if (!b67_lsig(plcp, &rate, &length) || length != len)
+			break;
+		status->encoding = RX_ENC_LEGACY;
+		status->rate_idx = rate;
+		return true;
+	case B67_PHY_KIND_HT:
+		return b67_plcp_ht(b67_sig(plcp), len, status);
+	case B67_PHY_KIND_VHT:
+		return b67_plcp_vht_su(b67_sig(plcp), status);
+	}
+	return false;
 }
