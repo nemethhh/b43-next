@@ -54,7 +54,7 @@
 #define B67_MMIO65_QT_UNK_542		0x542
 #define B67_MMIO65_QT_COMMIT		0x548
 #define  B67_QT65_COMMIT_SEL		0x0010
-#define B67_MMIO65_QT_SEL		0x54A
+#define B67_MMIO65_QT_UNK_54A		0x54A
 #define B67_MMIO65_QT_UNK_54C		0x54C
 #define B67_MMIO65_QT_UNK_520		0x520
 #define B67_MMIO65_QT_UNK_54E		0x54E
@@ -438,23 +438,23 @@ static int b67_lmac65_reset(struct b67_wl *wl)
 
 /*
  * The queue table entries before the commands: the selector, then the
- * values of 0x054c, 0x0520, 0x054e and 0x0b00 (0: not written). Inference:
- * 0x054a, whose value the captures lack, is the selector, as rev 130 writes
- * B67_MMIO_QT_SEL first.
+ * values of 0x054a, 0x054c, 0x0520, 0x054e and 0x0b00 (0: not written). The
+ * captures lack those of 0x054a: they are from a BCM43465, whose registers
+ * were read while its firmware wrote them. Entry 8 is the receive FIFOs'.
  */
 static const struct b67_lmac65_qt_entry {
 	u8 sel;
-	u16 unk_54c, unk_520, unk_54e, unk_b00;
+	u16 unk_54a, unk_54c, unk_520, unk_54e, unk_b00;
 } b67_lmac65_qt_entries[] = {
-	{ 0x7, 0x002a, 0x002a, 0x302a, 0 },
-	{ 0x0, 0x0020, 0x0001, 0x1002, 0 },
-	{ 0x1, 0x0020, 0x0001, 0x1002, 0 },
-	{ 0x2, 0x0020, 0x0001, 0x1002, 0 },
-	{ 0x3, 0x0020, 0x0001, 0x1002, 0 },
-	{ 0x4, 0x0020, 0x0001, 0x1002, 0 },
-	{ 0x5, 0x0000, 0x0001, 0x1002, 0 },
-	{ 0x6, 0x0043, 0x0001, 0x1002, 0x0040 },
-	{ 0x8, 0x0023, 0x0001, 0x1002, 0x0020 },
+	{ 0x7, 0x002a, 0x002a, 0x002a, 0x302a, 0 },
+	{ 0x0, 0x02d6, 0x0020, 0x0001, 0x1002, 0 },
+	{ 0x1, 0x02d6, 0x0020, 0x0001, 0x1002, 0 },
+	{ 0x2, 0x02d6, 0x0020, 0x0001, 0x1002, 0 },
+	{ 0x3, 0x02d6, 0x0020, 0x0001, 0x1002, 0 },
+	{ 0x4, 0x02d6, 0x0020, 0x0001, 0x1002, 0 },
+	{ 0x5, 0x02d6, 0x0000, 0x0001, 0x1002, 0 },
+	{ 0x6, 0x0043, 0x0043, 0x0001, 0x1002, 0x0040 },
+	{ 0x8, 0x0023, 0x0023, 0x0001, 0x1002, 0x0020 },
 };
 
 static int b67_lmac65_queue_tables(struct b67_wl *wl)
@@ -472,7 +472,7 @@ static int b67_lmac65_queue_tables(struct b67_wl *wl)
 		e = &b67_lmac65_qt_entries[i];
 		if (e->unk_b00)
 			b67_write16(wl, B67_MMIO65_QT_UNK_B00, e->unk_b00);
-		b67_write16(wl, B67_MMIO65_QT_SEL, e->sel);
+		b67_write16(wl, B67_MMIO65_QT_UNK_54A, e->unk_54a);
 		b67_write16(wl, B67_MMIO65_QT_UNK_54C, e->unk_54c);
 		b67_write16(wl, B67_MMIO65_QT_UNK_520, e->unk_520);
 		b67_write16(wl, B67_MMIO65_QT_UNK_54E, e->unk_54e);
