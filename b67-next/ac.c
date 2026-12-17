@@ -6,40 +6,50 @@
  * enable, the temperature, the calibration with the MAC suspended; then a
  * watchdog that reads the temperature every tenth second, as the firmware.
  *
- * Without frames: the RX status header and the TX descriptor of rev 65 are
- * not known (docs/b67-4366c0.md), so the rings stay empty, mac80211 gets a
- * monitor interface and every frame it hands over is dropped. Not seen by
- * any capture: the core's wrapper bits, as b43's AC core reset sets them,
- * and the rings in host memory.
+ * Receive only (rx_ac.c): the transmit rings stay empty, and every frame
+ * that mac80211 hands over is dropped. Not seen by any capture: the core's
+ * wrapper bits, as b43's AC core reset sets them, and the rings in host
+ * memory.
  */
 
 #include <linux/dma-mapping.h>
 #include <linux/etherdevice.h>
+#include <linux/interrupt.h>
 #include <linux/of_net.h>
 #include <linux/slab.h>
 #include <net/mac80211.h>
 
 #include "ac.h"
 #include "b67.h"
+#include "dma.h"
 #include "lmac.h"
 #include "main.h"
 #include "phy_ax.h"
 #include "radio_20693.h"
+#include "rx_ac.h"
 #include "tables_phy_ac.h"
 
-#define B67_AC_RING_SIZE	4096	/* 256 DMA64 descriptors */
 #define B67_AC_RINGS		(2 * B67_LMAC_TX_FIFOS_MAX + \
 				 B67_LMAC_RX_FIFOS_MAX)
 #define B67_AC_WATCHDOG_MS	1000
 #define B67_AC_TEMP_TICKS	10
 #define B67_AC_PHY_TYPE		0x0b
 #define B67_AC_PHY_REV		33
+#define B67_AC_IRQ_DMA		0x00008000	/* Of the DMA engines */
+#define B67_AC_IRQ_MASK		B67_AC_IRQ_DMA
+
+/*
+ * The receive FIFOs in use, the management frames' first. Seen in 0: data
+ * frames, in 2: all others and some data frames, in 1: none.
+ */
+static const u8 b67_ac_rx_fifos[] = { 2, 0 };
 
 /* The device's state of ac.c: the rings, the watchdog, the band */
 struct b67_ac_dev {
 	void *ring[B67_AC_RINGS];
 	dma_addr_t ring_dma[B67_AC_RINGS];
 	struct b67_lmac_rings rings;
+	struct b67_ac_rx rx[ARRAY_SIZE(b67_ac_rx_fifos)];
 	struct wiphy_delayed_work watchdog;
 	unsigned int ticks;
 	u32 temp[4];		/* b67_phy_ac_tempsense()'s, the last */
@@ -59,7 +69,7 @@ static bool b67_ac_20mhz(u16 chanspec)
 }
 
 /* The bus address of @dma as the core reaches it */
-static u64 b67_ac_bus_addr(struct b67_wl *wl, dma_addr_t dma)
+u64 b67_ac_bus_addr(struct b67_wl *wl, dma_addr_t dma)
 {
 	return dma | (u64)bcmn_core_dma_translation(wl->core) << 32;
 }
@@ -69,6 +79,8 @@ static void b67_ac_rings_free(struct b67_wl *wl)
 	struct b67_ac_dev *m = wl->ac_dev;
 	unsigned int i;
 
+	for (i = 0; i < ARRAY_SIZE(m->rx); i++)
+		b67_ac_rx_free(wl, &m->rx[i]);
 	for (i = 0; i < B67_AC_RINGS; i++) {
 		if (m->ring[i])
 			dma_free_coherent(wl->core->dma_dev, B67_AC_RING_SIZE,
@@ -77,11 +89,15 @@ static void b67_ac_rings_free(struct b67_wl *wl)
 	}
 }
 
-/* Empty rings: no descriptor posted, each receive ring's last at its base */
+/*
+ * Buffers for the receive FIFOs in use. The other rings are empty: no
+ * descriptor posted, each receive ring's last at its base.
+ */
 static int b67_ac_rings_alloc(struct b67_wl *wl)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
-	unsigned int i;
+	unsigned int i, fifo;
+	int err;
 
 	for (i = 0; i < B67_AC_RINGS; i++) {
 		m->ring[i] = dma_alloc_coherent(wl->core->dma_dev,
@@ -101,6 +117,17 @@ static int b67_ac_rings_alloc(struct b67_wl *wl)
 		m->rings.rx[i] = b67_ac_bus_addr(wl,
 				m->ring_dma[2 * B67_LMAC_TX_FIFOS_MAX + i]);
 		m->rings.rx_last[i] = m->rings.rx[i];
+	}
+	for (i = 0; i < ARRAY_SIZE(m->rx); i++) {
+		fifo = b67_ac_rx_fifos[i];
+		err = b67_ac_rx_alloc(wl, &m->rx[i], fifo,
+				      m->ring[2 * B67_LMAC_TX_FIFOS_MAX + fifo],
+				      m->rings.rx[fifo]);
+		if (err) {
+			b67_ac_rings_free(wl);
+			return err;
+		}
+		m->rings.rx_last[fifo] = b67_ac_rx_last(&m->rx[i]);
 	}
 	return 0;
 }
@@ -189,6 +216,70 @@ static int b67_ac_calibrate(struct b67_wl *wl)
 	return err;
 }
 
+static void b67_ac_irq_unmask(struct b67_wl *wl)
+{
+	b67_write32(wl, B67_MMIO_GEN_IRQ_MASK, B67_AC_IRQ_MASK);
+}
+
+/* All the work is the poll's, which unmasks the interrupts at its end */
+static irqreturn_t b67_ac_irq(int irq, void *data)
+{
+	struct b67_wl *wl = data;
+
+	if (!(b67_read32(wl, B67_MMIO_GEN_IRQ_REASON) & B67_AC_IRQ_MASK))
+		return IRQ_NONE;
+	b67_write32(wl, B67_MMIO_GEN_IRQ_MASK, 0);
+	napi_schedule(&wl->rx_napi);
+	return IRQ_HANDLED;
+}
+
+static int b67_ac_poll(struct napi_struct *napi, int budget)
+{
+	struct b67_wl *wl = container_of(napi, struct b67_wl, rx_napi);
+	struct b67_ac_dev *m = wl->ac_dev;
+	unsigned int i;
+	int done = 0;
+
+	/* Before the look, so that a later frame raises them again */
+	for (i = 0; i < ARRAY_SIZE(m->rx); i++)
+		b67_write32(wl, B67_MMIO_DMA0_REASON + b67_ac_rx_fifos[i] * 8,
+			    B67_DMAIRQ_RX_DONE);
+	b67_write32(wl, B67_MMIO_GEN_IRQ_REASON, B67_AC_IRQ_DMA);
+
+	for (i = 0; i < ARRAY_SIZE(m->rx); i++)
+		done += b67_ac_rx_poll(wl, &m->rx[i], budget - done);
+	if (done < budget && napi_complete_done(napi, done))
+		b67_ac_irq_unmask(wl);
+	return done;
+}
+
+static int b67_ac_irq_on(struct b67_wl *wl)
+{
+	struct bcmn_device *core = wl->core;
+	int err;
+
+	err = bcmn_host_pci_irq_ctl(core->bus, core, true);
+	if (err)
+		return err;
+	napi_enable(&wl->rx_napi);
+	err = request_irq(core->irq, b67_ac_irq, IRQF_SHARED,
+			  dev_name(&core->dev), wl);
+	if (err) {
+		napi_disable(&wl->rx_napi);
+		return err;
+	}
+	b67_ac_irq_unmask(wl);
+	return 0;
+}
+
+static void b67_ac_irq_off(struct b67_wl *wl)
+{
+	/* The poll first, as it unmasks them */
+	napi_disable(&wl->rx_napi);
+	b67_write32(wl, B67_MMIO_GEN_IRQ_MASK, 0);
+	free_irq(wl->core->irq, wl);
+}
+
 static int b67_ac_up(struct b67_wl *wl)
 {
 	int err;
@@ -208,12 +299,16 @@ static int b67_ac_up(struct b67_wl *wl)
 	 * at a table access after a tone.
 	 */
 	b67_ioctl_maskset(wl->core, ~0, B67_BCMA_IOCTL_MACPHYCLKEN);
+	/* For the RX headers. The PHY's init does not write it, a switch does */
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_CHAN, wl->chanspec);
 	err = b67_phy_ac_init_chanspec(wl, wl->chanspec);
 	if (err)
 		goto fail;
 	wl->ac.chanspec = wl->chanspec;
 	b67_lmac_enable(wl);
 	err = b67_ac_calibrate(wl);
+	if (!err)
+		err = b67_ac_irq_on(wl);
 	if (err)
 		goto fail;
 	wl->ac_dev->up = true;
@@ -241,6 +336,8 @@ static void b67_ac_down(struct b67_wl *wl)
 		return;
 	wl->ac_dev->up = false;
 	wiphy_delayed_work_cancel(wl->hw->wiphy, &wl->ac_dev->watchdog);
+	b67_lmac_suspend(wl);
+	b67_ac_irq_off(wl);
 	b67_lmac_stop(wl);
 	bcmn_core_disable(wl->core, 0);
 	wl->state = 0;
@@ -274,11 +371,15 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 		return err;
 	wl->chanspec = chanspec;
 	err = b67_phy_ac_switch_chanspec(wl, chanspec);
-	if (err == -EOPNOTSUPP)
+	if (err == -EOPNOTSUPP) {
+		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_CHAN, chanspec);
 		err = b67_phy_ac_init_chanspec(wl, chanspec);
+	}
 	if (!err)
 		wl->ac.chanspec = chanspec;
 	b67_lmac_resume(wl);
+	/* An init masks them */
+	b67_ac_irq_unmask(wl);
 	return err;
 }
 
@@ -304,7 +405,8 @@ static void b67_ac_op_stop(struct ieee80211_hw *hw, bool suspend)
 static int b67_ac_op_add_interface(struct ieee80211_hw *hw,
 				   struct ieee80211_vif *vif)
 {
-	return vif->type == NL80211_IFTYPE_MONITOR ? 0 : -EOPNOTSUPP;
+	return vif->type == NL80211_IFTYPE_MONITOR ||
+	       vif->type == NL80211_IFTYPE_STATION ? 0 : -EOPNOTSUPP;
 }
 
 static void b67_ac_op_remove_interface(struct ieee80211_hw *hw,
@@ -331,7 +433,21 @@ static void b67_ac_op_configure_filter(struct ieee80211_hw *hw,
 				       unsigned int changed,
 				       unsigned int *total, u64 multicast)
 {
-	*total = 0;
+	struct b67_wl *wl = hw->priv;
+	u32 filter = 0;
+
+	*total &= FIF_BCN_PRBRESP_PROMISC | FIF_CONTROL | FIF_OTHER_BSS |
+		  FIF_FCSFAIL;
+	if (*total & FIF_BCN_PRBRESP_PROMISC)
+		filter |= B67_MACCTL_BEACPROMISC;
+	if (*total & FIF_CONTROL)
+		filter |= B67_MACCTL_KEEP_CTL;
+	if (*total & FIF_OTHER_BSS)
+		filter |= B67_MACCTL_PROMISC;
+	if (*total & FIF_FCSFAIL)
+		filter |= B67_MACCTL_KEEP_BAD;
+	if (wl->ac_dev->up)
+		b67_maskset32(wl, B67_MMIO_MACCTL, ~B67_MACCTL_FILTER, filter);
 }
 
 static const struct ieee80211_ops b67_ac_ops = {
@@ -391,6 +507,12 @@ static int b67_ac_of_addr(struct bcmn_device *core, u8 *addr)
 	return err;
 }
 
+static void b67_ac_napi_free(struct b67_wl *wl)
+{
+	netif_napi_del(&wl->rx_napi);
+	free_netdev(wl->napi_dev);
+}
+
 int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 {
 	struct ieee80211_hw *hw;
@@ -423,7 +545,15 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 		err = b67_request_all_fw(wl);
 	if (err)
 		goto err_free;
+	wl->napi_dev = alloc_netdev_dummy(0);
+	if (!wl->napi_dev) {
+		err = -ENOMEM;
+		goto err_fw;
+	}
+	netif_napi_add(wl->napi_dev, &wl->rx_napi, b67_ac_poll);
 
+	ieee80211_hw_set(hw, RX_INCLUDES_FCS);
+	ieee80211_hw_set(hw, SIGNAL_DBM);
 	hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |
 				     BIT(NL80211_IFTYPE_MONITOR);
 	SET_IEEE80211_DEV(hw, &core->dev);
@@ -431,10 +561,12 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	bcmn_set_drvdata(core, hw);
 	err = ieee80211_register_hw(hw);
 	if (err)
-		goto err_fw;
-	dev_info(&core->dev, "BCM4366c0, rev 65: monitor only, without frames\n");
+		goto err_napi;
+	dev_info(&core->dev, "BCM4366c0, rev 65: receive only\n");
 	return 0;
 
+err_napi:
+	b67_ac_napi_free(wl);
 err_fw:
 	b67_release_all_fw(wl);
 err_free:
@@ -448,6 +580,7 @@ void b67_ac_remove(struct bcmn_device *core)
 	struct b67_wl *wl = hw->priv;
 
 	ieee80211_unregister_hw(hw);
+	b67_ac_napi_free(wl);
 	b67_release_all_fw(wl);
 	ieee80211_free_hw(hw);
 }

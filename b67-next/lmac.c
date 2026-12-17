@@ -567,9 +567,14 @@ static const u8 b67_lmac65_tx_fifos[] = {
 	0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
 };
 
-/* The control of each receive FIFO's engine: FIFO 0 also bit 9 */
+/*
+ * The control of each receive FIFO's engine. The firmware has bit 9 set for
+ * FIFO 0: the engine takes only pairs of descriptors then, a header's and a
+ * payload's, as the firmware has the header of a data frame in the chip and
+ * its payload in the host.
+ */
 static const u32 b67_lmac65_rx_ctl[] = {
-	0x076c0a61, 0x076c0861, 0x076c0861,
+	0x076c0861, 0x076c0861, 0x076c0861,
 };
 
 const struct b67_lmac_rev b67_lmac_rev65 = {
