@@ -105,15 +105,27 @@ static int b67_ac_rings_alloc(struct b67_wl *wl)
 	return 0;
 }
 
-/* The core out of reset with the PHY's clock, as b43's AC core reset */
+/*
+ * The core out of reset with the PHY's clock, as b43's AC core reset. Before
+ * it the chip's memory: with that core in reset, the receive DMA takes its
+ * descriptors but never writes a frame.
+ */
 static int b67_ac_core_up(struct b67_wl *wl)
 {
 	struct bcmn_device *core = wl->core;
+	struct bcmn_device *mem = bcmn_find_core(core->bus, BCMN_CORE_SYS_MEM);
 	const u32 bw = b67_phy_ax_ioctl_bw(wl->chanspec);
 	u16 rev, id;
 	u32 tmp;
 	int err;
 
+	if (!mem)
+		return -ENODEV;
+	if (!bcmn_core_is_enabled(mem)) {
+		err = bcmn_core_enable(mem, 0);
+		if (err)
+			return err;
+	}
 	err = bcmn_core_reset(core, B67_BCMA_IOCTL_PHY_CLKEN, 0);
 	if (err)
 		return err;
