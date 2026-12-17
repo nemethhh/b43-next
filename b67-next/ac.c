@@ -15,6 +15,7 @@
 
 #include <linux/dma-mapping.h>
 #include <linux/etherdevice.h>
+#include <linux/of_net.h>
 #include <linux/slab.h>
 #include <net/mac80211.h>
 
@@ -368,6 +369,16 @@ static int b67_ac_band(struct b67_wl *wl)
 	return 0;
 }
 
+/* As b43_get_mac_address(): of the core's node or of its PCI device's */
+static int b67_ac_of_addr(struct bcmn_device *core, u8 *addr)
+{
+	int err = of_get_mac_address(core->dev.of_node, addr);
+
+	if (err == -ENODEV)
+		err = of_get_mac_address(core->bus->dev->of_node, addr);
+	return err;
+}
+
 int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 {
 	struct ieee80211_hw *hw;
@@ -388,16 +399,19 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 		goto err_free;
 	}
 	wiphy_delayed_work_init(&wl->ac_dev->watchdog, b67_ac_watchdog);
+	err = b67_ac_of_addr(core, wl->addr);
+	if (err == -EPROBE_DEFER)
+		goto err_free;
+	if (err && is_valid_ether_addr(core->bus->sprom.il0mac))
+		ether_addr_copy(wl->addr, core->bus->sprom.il0mac);
+	else if (err)
+		eth_random_addr(wl->addr);
 	err = b67_ac_band(wl);
 	if (!err)
 		err = b67_request_all_fw(wl);
 	if (err)
 		goto err_free;
 
-	if (is_valid_ether_addr(core->bus->sprom.il0mac))
-		ether_addr_copy(wl->addr, core->bus->sprom.il0mac);
-	else
-		eth_random_addr(wl->addr);
 	hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |
 				     BIT(NL80211_IFTYPE_MONITOR);
 	SET_IEEE80211_DEV(hw, &core->dev);
