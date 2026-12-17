@@ -5,8 +5,10 @@
  * answers the reads. Compiled with the kernel's flags, as the driver is.
  */
 #include <bcma-next/bcmn.h>
+#include <linux/etherdevice.h>
 #include <linux/firmware.h>
 #include <linux/slab.h>
+#include <linux/unaligned.h>
 
 #include "b67.h"
 #include "main.h"
@@ -71,6 +73,9 @@ static struct bcmn_bus h_bus;
 static struct bcmn_device h_core;
 static struct b67_wl *h_wl;
 
+/* The interface's address in the captures */
+static const u8 h_addr[ETH_ALEN] = { 0xe8, 0xd1, 0x1b, 0xd3, 0xa9, 0x94 };
+
 void h_setup(void)
 {
 	h_bus.ops = &h_ops;
@@ -80,6 +85,7 @@ void h_setup(void)
 	h_core.id.rev = 65;
 	h_wl = h_zalloc(sizeof(*h_wl));
 	h_wl->core = &h_core;
+	memcpy(h_wl->addr, h_addr, ETH_ALEN);
 }
 
 int h_init(u16 chanspec, u16 prev, int radar)
@@ -146,7 +152,6 @@ int h_macup(void *const *fw, const unsigned long *len)
 		.core_rev = 65,
 		.lmac = &b67_lmac_rev65,
 	};
-	static const u8 addr[ETH_ALEN] = { 0xa2, 0x57, 0x8c, 0x41, 0x8c, 0xba };
 	unsigned int i;
 
 	for (i = 0; i < ARRAY_SIZE(files); i++) {
@@ -156,7 +161,6 @@ int h_macup(void *const *fw, const unsigned long *len)
 	}
 	h_wl->chip = &chip;
 	h_wl->state = B67_STATE_CLOCKED;
-	memcpy(h_wl->addr, addr, ETH_ALEN);
 	return b67_lmac_reset(h_wl) ?: b67_lmac_init(h_wl, &h_rings);
 }
 
@@ -258,4 +262,14 @@ void b67_shm_write16(struct b67_wl *wl, u16 routing, u16 offset, u16 value)
 	}
 	b67_shm_control_word(wl, routing, offset);
 	b67_write16(wl, B67_MMIO_SHM_DATA, value);
+}
+
+void b67_amt_write(struct b67_wl *wl, u16 index, const u8 *addr, u16 flags)
+{
+	b67_shm_read32(wl, B67_SHM_RCMTA, index * 2);
+	b67_shm_read32(wl, B67_SHM_RCMTA, index * 2 + 1);
+	b67_shm_write32(wl, B67_SHM_RCMTA, index * 2,
+			addr ? get_unaligned_le32(addr) : 0);
+	b67_shm_write32(wl, B67_SHM_RCMTA, index * 2 + 1,
+			(u32)flags << 16 | (addr ? get_unaligned_le16(addr + 4) : 0));
 }

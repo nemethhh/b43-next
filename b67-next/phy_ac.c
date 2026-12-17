@@ -43,6 +43,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/delay.h>
+#include <linux/unaligned.h>
 
 #include "b67.h"
 #include "lmac.h"
@@ -55,6 +56,9 @@
 
 /* The microcode 1128.17924 has 16 blocks in the PSM-X's shared memory */
 #define B67_AC_UCODE_PATCH_16	17924
+
+/* The interface's address in the template RAM */
+#define B67_AC_RAM_ADDR		0x48
 
 /* The channel an init or a channel switch is for */
 struct b67_phy_ac_tune {
@@ -2250,18 +2254,12 @@ static void b67_phy_ac_up_regs(struct b67_wl *wl)
 	b67_shm_read16(wl, B67_SHM_SHARED, 0x010e);
 	b67_shm_write16(wl, B67_SHM_SHARED, 0x018a, 0xffce);
 	b67_shm_write16(wl, B67_SHM_SHARED, 0x018c, 0xffba);
-	b67_shm_read32(wl, 4, 0x007e);
-	b67_shm_read32(wl, 4, 0x007f);
-	b67_shm_write32(wl, 4, 0x007e, 0xd31bd1e8);
-	b67_shm_write32(wl, 4, 0x007f, 0x800894a9);
-	b67_write32(wl, 0x130, 0x00000048);
+	b67_amt_write(wl, B67_AMT_SELF, wl->addr, B67_AMT_F_SELF);
+	b67_write32(wl, B67_MMIO_RAM_CONTROL, B67_AC_RAM_ADDR);
 	b67_phy_ac_mac_check(wl);
-	b67_write32(wl, 0x134, 0xd31bd1e8);
-	b67_write32(wl, 0x134, 0x000094a9);
-	b67_shm_read32(wl, 4, 0x007c);
-	b67_shm_read32(wl, 4, 0x007d);
-	b67_shm_write32(wl, 4, 0x007c, 0x00000000);
-	b67_shm_write32(wl, 4, 0x007d, 0x00000000);
+	b67_write32(wl, B67_MMIO_RAM_DATA, get_unaligned_le32(wl->addr));
+	b67_write32(wl, B67_MMIO_RAM_DATA, get_unaligned_le16(wl->addr + 4));
+	b67_amt_write(wl, B67_AMT_BSSID, NULL, 0);
 	b67_shm_read16(wl, B67_SHM_SHARED, 0x010e);
 	b67_shm_read16(wl, B67_SHM_SHARED, 0x0158);
 	b67_shm_read16(wl, B67_SHM_SHARED, 0x010c);
