@@ -366,6 +366,8 @@ static void bcm47xx_sprom_fill_auto(struct ssbn_sprom *sprom,
 	ENTRY(0x00000708, s8, pre, "rxpo5g", rxpo5g, 0, fb);
 	ENTRY(0xfffffff0, u8, pre, "txchain", txchain, 0xf, fb);
 	ENTRY(0xfffffff0, u8, pre, "rxchain", rxchain, 0xf, fb);
+	ENTRY(0xfffff800, u8, pre, "sw_txchain_mask", sw_txchain_mask, 0, fb);
+	ENTRY(0xfffff800, u8, pre, "sw_rxchain_mask", sw_rxchain_mask, 0, fb);
 	ENTRY(0xfffffff0, u8, pre, "antswitch", antswitch, 0xff, fb);
 	ENTRY(0x00000700, u8, pre, "tssipos2g", fem.ghz2.tssipos, 0, fb);
 	ENTRY(0x00000700, u8, pre, "extpagain2g", fem.ghz2.extpa_gain, 0, fb);

@@ -182,6 +182,9 @@ struct ssbn_sprom {
 	u8 regrev;
 	u8 txchain;
 	u8 rxchain;
+	/* NVRAM only; a missing key is 0 */
+	u8 sw_txchain_mask;
+	u8 sw_rxchain_mask;
 	u8 antswitch;
 	u16 cddpo;
 	u16 stbcpo;
