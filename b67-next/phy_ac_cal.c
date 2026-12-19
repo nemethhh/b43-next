@@ -1961,7 +1961,8 @@ static void b67_phy_ac_cal_rxtx(struct b67_wl *wl)
 	b67_phy_set(wl, B67_PHY_AC_TBL_GATE, B67_PHY_AC_TBL_GATE_BIT0);
 	b67_phy_read(wl, B67_PHY_AC_RFSEQ_CORES);
 	mode = b67_phy_read(wl, B67_PHY_AC_RFSEQ_MODE);
-	b67_phy_rewrite(wl, B67_PHY_AC_RXCORES);
+	/* Back to the RX cores of the up: rxchain's are on before the cal */
+	b67_phy_rmw(wl, B67_PHY_AC_RXCORES, 0x000f, b67_phy_ac_rxcores(wl));
 	b67_phy_rewrite(wl, B67_PHY_AC_RFSEQ_CORES);
 	b67_phy_rewrite(wl, B67_PHY_AC_RFSEQ_CORES);
 	b67_phy_clear(wl, B67_PHY_AC_RFSEQ_CORES, B67_PHY_AC_RFSEQ_CORES_TX);

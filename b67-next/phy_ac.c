@@ -337,6 +337,32 @@ static void b67_phy_ac_1688_init(struct b67_wl *wl)
 }
 
 /*
+ * boardflags4: the RX cores come from the NVRAM's sw_rxchain_mask too
+ * (traced on the RT-AC86U, router-batch1 A)
+ */
+#define B67_BFL4_SW_CHAINS	BIT(8)
+
+/* The board's RX cores: rxchain, all four when it is not set */
+static u8 b67_phy_ac_rxchain(struct b67_wl *wl)
+{
+	return wl->core->bus->sprom.rxchain & 0xf ? : 0xf;
+}
+
+/*
+ * The RX cores that the firmware uses outside the calibrations: rxchain,
+ * and with B67_BFL4_SW_CHAINS sw_rxchain_mask (none without the key). No
+ * trace has both masks other than 0xf: the AND is an inference.
+ */
+u8 b67_phy_ac_rxcores(struct b67_wl *wl)
+{
+	const struct ssbn_sprom *sprom = &wl->core->bus->sprom;
+
+	if (!(sprom->boardflags4 & B67_BFL4_SW_CHAINS))
+		return b67_phy_ac_rxchain(wl);
+	return b67_phy_ac_rxchain(wl) & sprom->sw_rxchain_mask;
+}
+
+/*
  * The RF controls' overrides of each core cleared, and their counterparts
  * set, around a channel's setup: b67_phy_ac_override_set() puts them back.
  * The AX-PHY's b67_phy_ax_override_clear() has the same bits of 0x0601 and
@@ -376,7 +402,8 @@ void b67_phy_ac_override_set(struct b67_wl *wl)
 	b67_phy_ac_mac_check(wl);
 	for_each_core(co) {
 		b67_phy_set(wl, 0x0739 + co, 0x0001);
-		b67_phy_rewrite(wl, 0x073a + co);
+		/* Changes 0x073a only on a core that b67_phy_ac_rfseq_bw_init() skips */
+		b67_phy_set(wl, 0x073a + co, 0x0080);
 		b67_phy_set(wl, 0x073a + co, 0x0008);
 		b67_phy_set(wl, 0x0725 + co, 0x0001);
 		b67_phy_set(wl, 0x0725 + co, 0x0200);
@@ -510,16 +537,26 @@ static void b67_phy_ac_radio_tune(struct b67_wl *wl, struct b67_phy_ac_tune *t)
 static void b67_phy_ac_gate_init(struct b67_wl *wl,
 				 const struct b67_phy_ac_tune *t)
 {
+	/*
+	 * A bit of each core, set once for each RX core in this order. An
+	 * inference: it fits the RX cores 0xf, 0xb, 0x7 and 0 of the traces.
+	 */
+	static const u8 order[] = { 2, 3, 0, 1 };
+	static const u16 bits[B67_PHY_AC_CORES] = {
+		0x0040, 0x0080, 0x0100, 0x0400,
+	};
+	u8 rxcores = b67_phy_ac_rxcores(wl);
+	unsigned int i;
 	u16 co;
 
 	b67_phy_rmw(wl, B67_PHY_AC_TBL_GATE, 0x0040, 0x0040);
 	b67_phy_rmw(wl, B67_PHY_AC_TBL_GATE, 0x0080, 0x0080);
+	for (i = 0; i < ARRAY_SIZE(order); i++)
+		if (rxcores & BIT(order[i]))
+			b67_phy_rmw(wl, B67_PHY_AC_TBL_GATE, bits[order[i]],
+				    bits[order[i]]);
 	b67_phy_rmw(wl, B67_PHY_AC_TBL_GATE, 0x0100, 0x0100);
 	b67_phy_rmw(wl, B67_PHY_AC_TBL_GATE, 0x0400, 0x0400);
-	b67_phy_rewrite(wl, B67_PHY_AC_TBL_GATE);
-	b67_phy_rewrite(wl, B67_PHY_AC_TBL_GATE);
-	b67_phy_rewrite(wl, B67_PHY_AC_TBL_GATE);
-	b67_phy_rewrite(wl, B67_PHY_AC_TBL_GATE);
 	for_each_core(co) {
 		b67_phy_rmw(wl, 0x0600 + co, 0x0008, 0x0008);
 	}
@@ -704,11 +741,15 @@ static void b67_phy_ac_rfseq_init(struct b67_wl *wl)
 		0x3fa, 0x06a, 0x0da, 0x57a,
 	};
 	static const u8 words[] = { 1, 2, 4, 5 };
+	u8 rxcores = b67_phy_ac_rxcores(wl);
 	unsigned int core, i;
 	u16 gate, off;
 
 	gate = b67_phy_ac_tbl_lock(wl);
 	for (core = 0; core < B67_PHY_AC_CORES; core++) {
+		/* The firmware skips the block of a core that does not receive */
+		if (!(rxcores & BIT(core)))
+			continue;
 		for (i = 0; i < ARRAY_SIZE(words); i++) {
 			off = blocks[core] + words[i];
 			b67_actab_peek(wl, B67_ACTAB_RFSEQ, off, 16, 1);
@@ -844,6 +885,7 @@ static void b67_phy_ac_txgain_init(struct b67_wl *wl,
 		0x8a3, 0x8a3, 0x8a4, 0x8a4, 0x8a7, 0x8a9, 0x8ab, 0x8ad, 0x89c,
 		0x89c,
 	};
+	u8 rxcores = b67_phy_ac_rxcores(wl);
 	unsigned int core;
 	u16 co;
 
@@ -876,6 +918,9 @@ static void b67_phy_ac_txgain_init(struct b67_wl *wl,
 	b67_shm_write16(wl, B67_SHM_SHARED, 0x02f2, t->is_2g ? 0x01d5 : 0x05d7);
 	b67_shm_write16(wl, B67_SHM_SHARED, 0x02f4, t->is_2g ? 0x01d5 : 0x0457);
 	for (core = 0; core < B67_PHY_AC_CORES; core++) {
+		/* Skipped for a core that does not receive, as in the traces */
+		if (!(rxcores & BIT(core)))
+			continue;
 		co = core * B67_PHY_AC_CORE_STRIDE;
 		b67_actab_write_bulk(wl, 0x32, 0x060 + 4 * core, 16, 2,
 				     b67_actab_32_060);
@@ -894,6 +939,8 @@ static void b67_phy_ac_rfseq_bw_init(struct b67_wl *wl,
 				     const struct b67_phy_ac_tune *t)
 {
 	const struct b67_phy_ac_bw *bw = t->bw;
+	u8 rxcores = b67_phy_ac_rxcores(wl);
+	unsigned int core;
 	u16 co;
 
 	b67_phy_ac_tbl_lock(wl);
@@ -947,7 +994,11 @@ static void b67_phy_ac_rfseq_bw_init(struct b67_wl *wl,
 	b67_phy_rmw(wl, 0x0176, 0x0020, bw->phy_0176);
 	for_each_core(co)
 		b67_phy_rmw(wl, 0x06ef + co, 0x007c, bw->phy_06ef_3);
-	for_each_core(co) {
+	for (core = 0; core < B67_PHY_AC_CORES; core++) {
+		/* Skipped for a core that does not receive, as in the traces */
+		if (!(rxcores & BIT(core)))
+			continue;
+		co = core * B67_PHY_AC_CORE_STRIDE;
 		b67_phy_rmw(wl, 0x073a + co, 0x0080, 0x0080);
 		b67_phy_rmw(wl, 0x0725 + co, 0x0200, 0x0200);
 	}
@@ -973,10 +1024,14 @@ static void b67_phy_ac_rfseq_bw_init(struct b67_wl *wl,
 	b67_phy_ac_tbl_unlock(wl);
 }
 
+static void b67_phy_ac_rxcore_setstate(struct b67_wl *wl, u8 rxcores);
+
 /* The PHY's registers and tables that an up sets once, after the PLL */
 static void b67_phy_ac_phy_init(struct b67_wl *wl,
 				const struct b67_phy_ac_tune *t)
 {
+	u8 rxcores = b67_phy_ac_rxcores(wl);
+
 	b67_phy_ac_gate_init(wl, t);
 	b67_phy_ac_regs_on_reset(wl);
 	b67_phy_ac_tbl_lock(wl);
@@ -984,6 +1039,9 @@ static void b67_phy_ac_phy_init(struct b67_wl *wl,
 	b67_phy_ac_rfseq_init(wl);
 	b67_phy_ac_tables_on_reset(wl);
 	b67_phy_ac_tbl_unlock(wl);
+	/* The traces have this only when some core does not receive */
+	if (rxcores != 0xf)
+		b67_phy_ac_rxcore_setstate(wl, rxcores);
 	b67_phy_ac_txgain_init(wl, t);
 	b67_phy_ac_rfseq_bw_init(wl, t);
 }
@@ -1121,11 +1179,12 @@ static void b67_phy_ac_chan_regs(struct b67_wl *wl,
 }
 
 /*
- * The RF sequencer's TX cores, none and then all four, with an RX to TX and
- * a TX to RX sequence: as b43's b43_phy_ac_rxcore_setstate() on the AC-PHY
- * rev 1. The classifier stays as it was; the CCA is reset.
+ * The RX cores @rxcores, and the RF sequencer's TX cores, none and then all
+ * four, with an RX to TX and a TX to RX sequence: as b43's
+ * b43_phy_ac_rxcore_setstate() on the AC-PHY rev 1. The classifier stays as
+ * it was; the CCA is reset.
  */
-static void b67_phy_ac_rxcore_setstate(struct b67_wl *wl)
+static void b67_phy_ac_rxcore_setstate(struct b67_wl *wl, u8 rxcores)
 {
 	u16 classctl, mode;
 
@@ -1139,7 +1198,7 @@ static void b67_phy_ac_rxcore_setstate(struct b67_wl *wl)
 	b67_phy_set(wl, B67_PHY_AC_TBL_GATE, B67_PHY_AC_TBL_GATE_BIT0);
 	b67_phy_read(wl, B67_PHY_AC_RFSEQ_CORES);
 	mode = b67_phy_read(wl, B67_PHY_AC_RFSEQ_MODE);
-	b67_phy_rewrite(wl, B67_PHY_AC_RXCORES);
+	b67_phy_rmw(wl, B67_PHY_AC_RXCORES, 0x000f, rxcores);
 	b67_phy_rewrite(wl, B67_PHY_AC_RFSEQ_CORES);
 	b67_phy_rewrite(wl, B67_PHY_AC_RFSEQ_CORES);
 	b67_phy_clear(wl, B67_PHY_AC_RFSEQ_CORES, B67_PHY_AC_RFSEQ_CORES_TX);
@@ -1263,9 +1322,10 @@ static void b67_phy_ac_chan_setup(struct b67_wl *wl, struct b67_phy_ac_tune *t)
 	if (!t->sw)
 		b67_phy_ac_phy_init(wl, t);
 	b67_phy_ac_chan_regs(wl, t);
-	b67_phy_ac_rxcore_setstate(wl);
+	/* rxchain's cores for the banks, then the RX cores (as the traces) */
+	b67_phy_ac_rxcore_setstate(wl, b67_phy_ac_rxchain(wl));
 	b67_phy_ac_rx_banks(wl, t);
-	b67_phy_ac_rxcore_setstate(wl);
+	b67_phy_ac_rxcore_setstate(wl, b67_phy_ac_rxcores(wl));
 	b67_phy_ac_chan_tables(wl, t);
 	if (!t->sw) {
 		b67_read32(wl, B67_MMIO_REV3PLUS_TSF_LOW);
