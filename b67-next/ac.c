@@ -9,10 +9,10 @@
  *
  * Frames go through ac_dma.c, at the legacy, HT and VHT rates of the 5 GHz
  * band on 20, 40 and 80 MHz channels, to a station, an access point or a
- * monitor interface; on a radio of 2.4 GHz (ac_chanspec) at its CCK, legacy
- * and HT rates on 20 and 40 MHz channels. Not seen by any capture: the
- * core's wrapper bits, as b43's AC core reset sets them, and the core's
- * interrupt through the PCIe2 core of a chip whose own CPU takes it
+ * monitor interface; on a radio of 2.4 GHz (its device ID, or ac_chanspec) at
+ * its CCK, legacy and HT rates on 20 and 40 MHz channels. Not seen by any
+ * capture: the core's wrapper bits, as b43's AC core reset sets them, and the
+ * core's interrupt through the PCIe2 core of a chip whose own CPU takes it
  * otherwise.
  */
 
@@ -104,11 +104,10 @@ static struct ieee80211_rate b67_ac_rates_2g[] = {
 	{ .bitrate = 480 }, { .bitrate = 540 },
 };
 
-/* No board data has the band: on the AP-344 both radios read the same */
 static ushort modparam_ac_chanspec[2];
 module_param_array_named(ac_chanspec, modparam_ac_chanspec, ushort, NULL,
 			 0444);
-MODULE_PARM_DESC(ac_chanspec, "BCM4366c0: the first chanspec of each bus, and with it its band: 0x1001 to 0x100b for 2.4 GHz (default 0xd024, 36/20)");
+MODULE_PARM_DESC(ac_chanspec, "BCM4366c0: the first chanspec of each bus, and with it its band: 0x1001 to 0x100b for 2.4 GHz (default from the board's device ID; 0xd024, 36/20, when it has both bands or is not known)");
 
 static bool modparam_ac_txbf = true;
 module_param_named(ac_txbf, modparam_ac_txbf, bool, 0444);
@@ -951,6 +950,33 @@ static int b67_ac_band(struct b67_wl *wl)
 	return 0;
 }
 
+/*
+ * The bands of the devid in the board's data: those that the BCM4366c0's
+ * firmware gives for that devid in the board's NVRAM (brcmfmac on the
+ * RT-AC86U, devids 0x4300 to 0x43ff). 0 without a devid or for another one:
+ * every BCM4366c0 has PCI device ID 0x4365, so it does not tell the band.
+ */
+static u8 b67_ac_bands(struct bcmn_device *core)
+{
+	switch (core->bus->sprom.dev_id) {
+	case 0x43c0:
+	case 0x43c3:
+	case 0x43ca:
+		return BIT(NL80211_BAND_2GHZ) | BIT(NL80211_BAND_5GHZ);
+	case 0x43c2:
+	case 0x43c5:
+	case 0x43cc:
+		return BIT(NL80211_BAND_5GHZ);
+	case 0x43c1:
+	case 0x43c4:
+	case 0x43c6 ... 0x43c9:
+	case 0x43cb:
+	case 0x43cd ... 0x43cf:
+		return BIT(NL80211_BAND_2GHZ);
+	}
+	return 0;
+}
+
 /* As b43_get_mac_address(): of the core's node or of its PCI device's */
 static int b67_ac_of_addr(struct bcmn_device *core, u8 *addr)
 {
@@ -965,6 +991,7 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 {
 	struct ieee80211_hw *hw;
 	struct b67_wl *wl;
+	u8 bands;
 	int err;
 
 	hw = ieee80211_alloc_hw(sizeof(*wl), &b67_ac_ops);
@@ -974,10 +1001,23 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	wl->hw = hw;
 	wl->core = core;
 	wl->chip = chip;
-	wl->chanspec = chip->chanspec[0];
+	bands = b67_ac_bands(core);
+	if (bands == BIT(NL80211_BAND_2GHZ))
+		wl->chanspec = 0x1001;
+	else if (bands == BIT(NL80211_BAND_5GHZ))
+		wl->chanspec = 0xd024;
+	else
+		wl->chanspec = chip->chanspec[0];
 	if (core->bus->num < ARRAY_SIZE(modparam_ac_chanspec) &&
 	    modparam_ac_chanspec[core->bus->num])
 		wl->chanspec = modparam_ac_chanspec[core->bus->num];
+	if (bands && !(bands & BIT(b67_chanspec_2g(wl->chanspec) ?
+				   NL80211_BAND_2GHZ : NL80211_BAND_5GHZ))) {
+		dev_err(&core->dev, "chanspec 0x%04x: not in the board's bands\n",
+			wl->chanspec);
+		err = -EINVAL;
+		goto err_free;
+	}
 	if (!b67_ac_20mhz(wl->chanspec) ||
 	    !b67_phy_ac_chanspec_known(wl->chanspec)) {
 		dev_err(&core->dev, "chanspec 0x%04x: not one with init data\n",

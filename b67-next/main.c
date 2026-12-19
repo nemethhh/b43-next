@@ -8757,7 +8757,7 @@ static const struct b67_chip b67_chips[] = {
 		.bsinitvals	= "ac33bsinitvals65",
 		.vasip_prog	= "vasip_pmw65",
 		.vasip_data	= "vasip_dmw65",
-		.chanspec	= { 0x1001, 0x1001 },	/* 1/20 */
+		.chanspec	= { 0xd024, 0xd024 },	/* 36/20 */
 		.ac		= true,
 		.lmac		= &b67_lmac_rev65,
 	},
