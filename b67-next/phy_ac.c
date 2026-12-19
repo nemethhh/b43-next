@@ -1415,6 +1415,59 @@ static void b67_phy_ac_gainlimits(struct b67_wl *wl, bool mixers)
 	b67_phy_ac_tbl_restore(wl, gate);
 }
 
+/* An entry of the board's rx gains that is erased (7, 15, 1) or not there */
+static bool
+b67_phy_ac_board_rxgains_unset(const struct ssbn_sprom_rxgains *rx,
+			       unsigned int core)
+{
+	return (rx->absent & BIT(core)) ||
+	       (rx->elnagain[core] == 7 && rx->triso[core] == 15 &&
+		rx->trelnabyp[core] == 1);
+}
+
+/*
+ * The rx gain entry that the firmware takes for core @core: rxgains2g on
+ * 2.4 GHz, rxgains5g below channel 100, and from 100 rxgains5gh, or 5gm in
+ * its place when that core's 5gh entry is unset, or 5g when 5gm is unset
+ * too. Traced on the RT-AC86U with NVRAM variants (scans of 36-64 and
+ * 100-140). This is not b43_phy_ac_rxgains(), which falls back to 5g.
+ */
+static const struct ssbn_sprom_rxgains *
+b67_phy_ac_board_rxgains(struct b67_wl *wl, const struct b67_phy_ac_tune *t,
+			 unsigned int core)
+{
+	const struct ssbn_sprom *sprom = &wl->core->bus->sprom;
+
+	if (t->is_2g)
+		return &sprom->rxgains_2g;
+	if (FIELD_GET(B67_CHANSPEC_CHAN, t->chanspec) < 100)
+		return &sprom->rxgains_5gl;
+	if (!b67_phy_ac_board_rxgains_unset(&sprom->rxgains_5gh, core))
+		return &sprom->rxgains_5gh;
+	if (!b67_phy_ac_board_rxgains_unset(&sprom->rxgains_5gm, core))
+		return &sprom->rxgains_5gm;
+	return &sprom->rxgains_5gl;
+}
+
+/*
+ * The board's TR switch isolation (trisoa) of core @core, plus 4, in bits
+ * 13:9 of 0x06f9: the firmware writes it at each up (traced on the
+ * RT-AC86U with each value 0 to 15, on 2.4 and 5 GHz). Without the board's
+ * data, the AP-344's values (7 and 5).
+ */
+static void b67_phy_ac_triso(struct b67_wl *wl, const struct b67_phy_ac_tune *t,
+			     unsigned int core)
+{
+	u16 co = core * B67_PHY_AC_CORE_STRIDE;
+
+	if (wl->core->bus->sprom.revision < 11) {
+		b67_phy_rmw(wl, 0x06f9 + co, 0x0d00, t->is_2g ? 0x0400 : 0);
+		return;
+	}
+	b67_phy_rmw(wl, 0x06f9 + co, 0x3f00,
+		    (b67_phy_ac_board_rxgains(wl, t, core)->triso[core] + 4) << 9);
+}
+
 /*
  * A core's gain tables, with every core's again in between; an init then
  * reads some of them back. As the AX-PHY's b67_phy_ax_gaintbl_setup().
@@ -1428,7 +1481,7 @@ static void b67_phy_ac_gaintbl_core(struct b67_wl *wl,
 	u16 gain = B67_ACTAB_GAIN(core), bits = B67_ACTAB_GAINBITS(core);
 	u16 id = 0x5e + core * B67_ACTAB_CORE_STRIDE;
 
-	b67_phy_rmw(wl, 0x06f9 + co, 0x0d00, wl->ac.band_2g ? 0x0400 : 0);
+	b67_phy_ac_triso(wl, t, core);
 	b67_phy_rewrite(wl, 0x06f9 + co);
 	b67_actab_write_bulk(wl, gain, 0x000, 16, 2, b67_actab_44_000);
 	b67_actab_write_bulk(wl, gain, 0x000, 16, 2, b67_actab_44_000);

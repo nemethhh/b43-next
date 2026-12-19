@@ -695,6 +695,10 @@ static void bcm47xx_fill_sprom_path_r11(struct ssbn_sprom *sprom,
 		for (b = 0; b < ARRAY_SIZE(rxgains); b++) {
 			struct ssbn_sprom_rxgains *rx = rxgains[b].rx;
 
+			/* 0xff, no field's value: the key is not there */
+			rx->elnagain[i] = 0xff;
+			rx->triso[i] = 0xff;
+			rx->trelnabyp[i] = 0xff;
 			snprintf(name, sizeof(name), "rxgains%selnagaina",
 				 rxgains[b].band);
 			nvram_read_u8(prefix, postfix, name, &rx->elnagain[i],
@@ -707,6 +711,16 @@ static void bcm47xx_fill_sprom_path_r11(struct ssbn_sprom *sprom,
 				 rxgains[b].band);
 			nvram_read_u8(prefix, postfix, name, &rx->trelnabyp[i],
 				      0, fallback);
+			if (rx->elnagain[i] == 0xff && rx->triso[i] == 0xff &&
+			    rx->trelnabyp[i] == 0xff)
+				rx->absent |= BIT(i);
+			/* A missing key reads as 0, as before */
+			if (rx->elnagain[i] == 0xff)
+				rx->elnagain[i] = 0;
+			if (rx->triso[i] == 0xff)
+				rx->triso[i] = 0;
+			if (rx->trelnabyp[i] == 0xff)
+				rx->trelnabyp[i] = 0;
 		}
 	}
 

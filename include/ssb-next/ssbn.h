@@ -58,6 +58,7 @@ struct ssbn_sprom_rxgains {
 	u8 elnagain[4];
 	u8 triso[4];
 	u8 trelnabyp[4];
+	u8 absent;	/* NVRAM: bit n, core n has none of the three keys */
 };
 
 struct ssbn_sprom {
