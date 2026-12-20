@@ -1433,7 +1433,17 @@ static const u16 b67_phy_ac_rxiq_old[] = {
 #define B67_PHY_AC_RXIQ_GAIN_TOP	0x68
 #define B67_PHY_AC_RXIQ_GAIN_STEP	0x0c
 #define B67_PHY_AC_RXIQ_GAIN_LOW	0x08
-#define B67_PHY_AC_RXIQ_POWER		17783	/* of ii / 2^10 */
+/*
+ * Of qq / 2^10: the RT-AC86U's searches go on up to 17760 and stop from
+ * 17782 on (91 runs); ii does not divide them (stops from 17544, goes on
+ * up to 17835)
+ */
+#define B67_PHY_AC_RXIQ_POWER		17760
+/*
+ * A core that does not reach the power: 9 more tries at the lowest gain,
+ * 18 in all (R4 and R8: core 2, outside rxchain, measures 0)
+ */
+#define B67_PHY_AC_RXIQ_TRIES		18
 #define B67_PHY_AC_RXIQ_BBMULT		0x20
 #define B67_PHY_AC_RXIQ_SEARCH_SAMPS	0x0400
 #define B67_PHY_AC_RXIQ_SAMPS		0x4000
@@ -1632,29 +1642,35 @@ static int b67_phy_ac_rxiq_search(struct b67_wl *wl, u8 bw,
 {
 	struct b67_phy_ac_cal_iq est[B67_PHY_AC_CORES];
 	u16 co = core * B67_PHY_AC_CORE_STRIDE;
-	u16 index = B67_PHY_AC_RXIQ_GAIN_TOP;
+	u16 index = B67_PHY_AC_RXIQ_GAIN_TOP, loaded = 0;
+	unsigned int n;
 	int err;
 
-	for (;;) {
+	for (n = 0; ; n++) {
 		b67_phy_rewrite(wl, B67_PHY_AC_RX_TSSI);
 		b67_phy_set(wl, 0x0722 + co, 0x0002);
 		b67_phy_write(wl, 0x0730 + co,
 			      wl->ac.band_2g ? 0x001d : 0x001f);
 		b67_phy_write(wl, 0x0731 + co, 0x0000);
 		b67_phy_rewrite(wl, B67_PHY_AC_RFSEQ_CORES);
-		b67_phy_ac_tbl_lock(wl);
-		b67_phy_ac_txgain_load(wl, core, index);
-		b67_phy_ac_tbl_unlock(wl);
+		/* A try again at the same gain does not load it again */
+		if (index != loaded) {
+			b67_phy_ac_tbl_lock(wl);
+			b67_phy_ac_txgain_load(wl, core, index);
+			b67_phy_ac_tbl_unlock(wl);
+			loaded = index;
+		}
 		err = b67_phy_ac_rx_tone(wl, bw, B67_PHY_AC_RXIQ_STEP,
 					 B67_PHY_AC_RXIQ_SEARCH_SAMPS, false,
 					 core, est);
 		if (err)
 			return err;
 		b67_phy_read(wl, B67_PHY_AC_IQEST_CMD);
-		if (est[core].ii >> 10 > B67_PHY_AC_RXIQ_POWER ||
-		    index <= B67_PHY_AC_RXIQ_GAIN_LOW)
+		if (est[core].qq >> 10 > B67_PHY_AC_RXIQ_POWER ||
+		    n + 1 == B67_PHY_AC_RXIQ_TRIES)
 			return 0;
-		index -= B67_PHY_AC_RXIQ_GAIN_STEP;
+		if (index > B67_PHY_AC_RXIQ_GAIN_LOW)
+			index -= B67_PHY_AC_RXIQ_GAIN_STEP;
 	}
 }
 
