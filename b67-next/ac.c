@@ -191,11 +191,19 @@ static int b67_ac_tempsense(struct b67_wl *wl)
 	return 0;
 }
 
-/* With the MAC suspended */
+/*
+ * With the MAC suspended, after the RX cores of rxchain in a suspend of
+ * their own (as the firmware on the RT-AC86U)
+ */
 static int b67_ac_calibrate(struct b67_wl *wl)
 {
 	int err = b67_lmac_suspend(wl);
 
+	if (err)
+		return err;
+	b67_phy_ac_cal_rxcores(wl);
+	b67_lmac_resume(wl);
+	err = b67_lmac_suspend(wl);
 	if (err)
 		return err;
 	err = b67_phy_ac_calibrate(wl);

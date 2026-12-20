@@ -1189,8 +1189,8 @@ static void b67_phy_ac_chan_regs(struct b67_wl *wl,
 /*
  * The RX cores @rxcores, and the RF sequencer's TX cores, none and then all
  * four, with an RX to TX and a TX to RX sequence: as b43's
- * b43_phy_ac_rxcore_setstate() on the AC-PHY rev 1. The classifier stays as
- * it was; the CCA is reset.
+ * b43_phy_ac_rxcore_setstate() on the AC-PHY rev 1. The classifier's CCK
+ * and OFDM are off meanwhile (as b67_phy_ac_cal_rxtx()); the CCA is reset.
  */
 static void b67_phy_ac_rxcore_setstate(struct b67_wl *wl, u8 rxcores)
 {
@@ -1199,8 +1199,9 @@ static void b67_phy_ac_rxcore_setstate(struct b67_wl *wl, u8 rxcores)
 	b67_phy_ac_mac_check(wl);
 	b67_phy_read(wl, B67_PHY_AC_RXCORES);
 	classctl = b67_phy_read(wl, B67_PHY_AC_CLASSCTL);
-	b67_phy_read(wl, B67_PHY_AC_CLASSCTL);
-	b67_phy_write(wl, B67_PHY_AC_CLASSCTL, classctl);
+	/* Before a calibration they are on: 0x0df7 to 0x0df4 (RT-AC86U) */
+	b67_phy_clear(wl, B67_PHY_AC_CLASSCTL, B67_PHY_AC_CLASSCTL_CCKEN |
+		      B67_PHY_AC_CLASSCTL_OFDMEN);
 	b67_phy_read(wl, B67_PHY_AC_TBL_GATE);
 	b67_phy_ac_tbl_lock(wl);
 	b67_phy_set(wl, B67_PHY_AC_TBL_GATE, B67_PHY_AC_TBL_GATE_BIT0);
@@ -1220,6 +1221,16 @@ static void b67_phy_ac_rxcore_setstate(struct b67_wl *wl, u8 rxcores)
 	b67_phy_clear(wl, B67_PHY_AC_TBL_GATE, B67_PHY_AC_TBL_GATE_BIT0);
 	b67_phy_write(wl, B67_PHY_AC_CLASSCTL, classctl);
 	b67_phy_ac_reset_cca(wl);
+}
+
+/*
+ * All the cores of rxchain, which the firmware sets in a MAC suspend of
+ * their own before each calibration, also when they are the RX cores
+ * already (every RT-AC86U run: 0x0160 = 0x8f, 0x8b with rxchain 0xb)
+ */
+void b67_phy_ac_cal_rxcores(struct b67_wl *wl)
+{
+	b67_phy_ac_rxcore_setstate(wl, b67_phy_ac_rxchain(wl));
 }
 
 /* 0x0321 to 0x0336, in the firmware's order */
