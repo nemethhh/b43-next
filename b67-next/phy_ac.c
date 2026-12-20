@@ -368,6 +368,21 @@ u8 b67_phy_ac_rxcores(struct b67_wl *wl)
 }
 
 /*
+ * The number of TX chains: 4, and with B67_BFL4_SW_CHAINS those of
+ * sw_txchain_mask; mask 0 or no key gives 4 (traced with 0xf, 0xb, 0x7,
+ * 0x3, 0 and no key).
+ */
+unsigned int b67_phy_ac_txchains(struct b67_wl *wl)
+{
+	const struct ssbn_sprom *sprom = &wl->core->bus->sprom;
+
+	if ((sprom->boardflags4 & B67_BFL4_SW_CHAINS) &&
+	    (sprom->sw_txchain_mask & 0xf))
+		return hweight8(sprom->sw_txchain_mask & 0xf);
+	return B67_PHY_AC_CORES;
+}
+
+/*
  * The RF controls' overrides of each core cleared, and their counterparts
  * set, around a channel's setup: b67_phy_ac_override_set() puts them back.
  * The AX-PHY's b67_phy_ax_override_clear() has the same bits of 0x0601 and
@@ -2738,8 +2753,6 @@ static void b67_phy_ac_up_regs(struct b67_wl *wl)
 		{ 0x5740, 0x0100 }, { 0x5741, 0x8000 }, { 0x5742, 0x0300 },
 		{ 0x5743, 0x0100 }, { 0x5744, 0x8000 }, { 0x5745, 0x0300 },
 	};
-	const struct ssbn_sprom *sprom = &wl->core->bus->sprom;
-	unsigned int txchains = B67_PHY_AC_CORES;
 	u16 off;
 
 	b67_phy_rmw(wl, 0x1030, 0x0100, 0x0100);
@@ -2802,15 +2815,8 @@ static void b67_phy_ac_up_regs(struct b67_wl *wl)
 	b67_shm_write16(wl, B67_SHM_SHARED, 0x0398, 0x030f);
 	b67_shm_write16(wl, B67_SHM_SHARED, 0x039a, 0x0f07);
 	b67_phy_rewrite(wl, 0x10f7);
-	/*
-	 * Bits 7:6: the number of TX chains - 1. With B67_BFL4_SW_CHAINS, the
-	 * chains of sw_txchain_mask; mask 0 or no key gives 4 (traced with
-	 * 0xf, 0xb, 0x7, 0x3, 0 and no key).
-	 */
-	if ((sprom->boardflags4 & B67_BFL4_SW_CHAINS) &&
-	    (sprom->sw_txchain_mask & 0xf))
-		txchains = hweight8(sprom->sw_txchain_mask & 0xf);
-	b67_phy_rmw(wl, 0x10f7, 0x00c0, (txchains - 1) << 6);
+	/* Bits 7:6: the number of TX chains - 1 */
+	b67_phy_rmw(wl, 0x10f7, 0x00c0, (b67_phy_ac_txchains(wl) - 1) << 6);
 	b67_shm_read16(wl, B67_SHM_SHARED, 0x0030);
 	b67_shm_read16(wl, B67_SHM_SHARED, 0x0034);
 	b67_phy_ac_shm_counters(wl, 0x1068, 7);

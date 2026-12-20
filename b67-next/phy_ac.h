@@ -170,6 +170,7 @@ void b67_phy_ac_mac_check(struct b67_wl *wl);
 void b67_phy_ac_reset_cca(struct b67_wl *wl);
 u8 b67_phy_ac_rxchain(struct b67_wl *wl);
 u8 b67_phy_ac_rxcores(struct b67_wl *wl);
+unsigned int b67_phy_ac_txchains(struct b67_wl *wl);
 void b67_phy_ac_cal_rxcores(struct b67_wl *wl);
 void b67_phy_ac_carrier_search(struct b67_wl *wl, bool on);
 int b67_phy_ac_rfseq(struct b67_wl *wl, u16 trigger);

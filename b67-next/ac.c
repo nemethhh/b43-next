@@ -846,12 +846,37 @@ static const struct ieee80211_ops b67_ac_ops = {
 	.sta_state		= b67_ac_op_sta_state,
 };
 
-/* HT and VHT of four streams, both ways; on 2.4 GHz HT only */
-static void b67_ac_band_caps(struct ieee80211_supported_band *band,
-			     bool txbf)
+/* A VHT MCS map of MCS 0 to 9 for streams 1 to @nss, and none above */
+static __le16 b67_ac_vht_map(unsigned int nss)
+{
+	u16 map = 0xffff;
+	unsigned int i;
+
+	for (i = 0; i < nss; i++) {
+		map &= ~(IEEE80211_VHT_MCS_NOT_SUPPORTED << (2 * i));
+		map |= IEEE80211_VHT_MCS_SUPPORT_0_9 << (2 * i);
+	}
+	return cpu_to_le16(map);
+}
+
+/*
+ * HT and VHT of as many streams to receive as RX cores, and to send as TX
+ * chains, as b67_band_caps() of the AX; on 2.4 GHz HT only. Of other TX
+ * than RX streams, HT has the number of TX streams in its TX parameters.
+ */
+static void b67_ac_band_caps(struct b67_wl *wl,
+			     struct ieee80211_supported_band *band)
 {
 	struct ieee80211_sta_vht_cap *vht = &band->vht_cap;
 	struct ieee80211_sta_ht_cap *ht = &band->ht_cap;
+	bool txbf = modparam_ac_txbf && wl->ac.vasip;
+	/*
+	 * Bit 8 without a sw_rxchain_mask key gives no RX core. One stream
+	 * then, not none: HT has no set without MCS 0-7 (inference: no trace
+	 * shows what such a radio receives).
+	 */
+	unsigned int nrx = hweight8(b67_phy_ac_rxcores(wl)) ? : 1;
+	unsigned int ntx = b67_phy_ac_txchains(wl);
 
 	ht->ht_supported = true;
 	ht->cap = IEEE80211_HT_CAP_LDPC_CODING |
@@ -860,8 +885,12 @@ static void b67_ac_band_caps(struct ieee80211_supported_band *band,
 		  IEEE80211_HT_CAP_SGI_20 | IEEE80211_HT_CAP_SGI_40;
 	ht->ampdu_factor = IEEE80211_HT_MAX_AMPDU_64K;
 	ht->ampdu_density = IEEE80211_HT_MPDU_DENSITY_8;
-	memset(ht->mcs.rx_mask, 0xff, B67_PHY_AC_CORES);
+	memset(ht->mcs.rx_mask, 0xff, nrx);
 	ht->mcs.tx_params = IEEE80211_HT_MCS_TX_DEFINED;
+	if (ntx != nrx)
+		ht->mcs.tx_params |=
+			IEEE80211_HT_MCS_TX_RX_DIFF |
+			FIELD_PREP(IEEE80211_HT_MCS_TX_MAX_STREAMS_MASK, ntx - 1);
 
 	if (band->band == NL80211_BAND_2GHZ)
 		return;
@@ -878,9 +907,8 @@ static void b67_ac_band_caps(struct ieee80211_supported_band *band,
 		vht->cap |= IEEE80211_VHT_CAP_SU_BEAMFORMER_CAPABLE |
 			    (B67_PHY_AC_CORES - 1) <<
 			    IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_SHIFT;
-	/* MCS 0 to 9 of streams 1 to 4; 3: none */
-	vht->vht_mcs.rx_mcs_map = cpu_to_le16(0xffaa);
-	vht->vht_mcs.tx_mcs_map = vht->vht_mcs.rx_mcs_map;
+	vht->vht_mcs.rx_mcs_map = b67_ac_vht_map(nrx);
+	vht->vht_mcs.tx_mcs_map = b67_ac_vht_map(ntx);
 }
 
 /* The wider channels: only those of 36 to 48, where they were tried */
@@ -919,7 +947,7 @@ static int b67_ac_band_2g(struct b67_wl *wl)
 	band->n_channels = 11;
 	band->bitrates = b67_ac_rates_2g;
 	band->n_bitrates = ARRAY_SIZE(b67_ac_rates_2g);
-	b67_ac_band_caps(band, modparam_ac_txbf && wl->ac.vasip);
+	b67_ac_band_caps(wl, band);
 	wl->hw->wiphy->bands[NL80211_BAND_2GHZ] = band;
 	return 0;
 }
@@ -953,7 +981,7 @@ static int b67_ac_band(struct b67_wl *wl)
 	band->n_channels = n;
 	band->bitrates = b67_ac_rates;
 	band->n_bitrates = ARRAY_SIZE(b67_ac_rates);
-	b67_ac_band_caps(band, modparam_ac_txbf && wl->ac.vasip);
+	b67_ac_band_caps(wl, band);
 	wl->hw->wiphy->bands[NL80211_BAND_5GHZ] = band;
 	return 0;
 }
