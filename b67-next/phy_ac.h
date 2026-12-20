@@ -168,6 +168,7 @@ int b67_phy_ac_poll(struct b67_wl *wl, u16 reg, u16 mask, u16 val);
 int b67_phy_ac_radio_poll(struct b67_wl *wl, u16 reg, u16 mask, u16 val);
 void b67_phy_ac_mac_check(struct b67_wl *wl);
 void b67_phy_ac_reset_cca(struct b67_wl *wl);
+u8 b67_phy_ac_rxchain(struct b67_wl *wl);
 u8 b67_phy_ac_rxcores(struct b67_wl *wl);
 void b67_phy_ac_cal_rxcores(struct b67_wl *wl);
 void b67_phy_ac_carrier_search(struct b67_wl *wl, bool on);

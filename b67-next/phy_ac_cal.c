@@ -389,6 +389,9 @@ static int b67_phy_ac_idle_tssi_core(struct b67_wl *wl, unsigned int core,
 		};
 		u16 co = c * B67_PHY_AC_CORE_STRIDE;
 
+		if (!(b67_phy_ac_rxchain(wl) & BIT(c)))
+			continue;
+
 		b67_actab_peek(wl, B67_PHY_AC_TAB_TXCAL,
 			       b67_phy_ac_bbmult_offset(c), 16, 1);
 		for (i = 0; i < ARRAY_SIZE(regs); i++)
@@ -439,9 +442,12 @@ static void b67_phy_ac_tssi_regs(struct b67_wl *wl)
 	static const u16 radio_regs[] = {
 		0x08c, 0x08c, 0x08c, 0x0d8, 0x0d4, 0x06a, 0x068, 0x06a, 0x068,
 	};
+	u8 rxchain = b67_phy_ac_rxchain(wl);
 	u16 co;
 
 	for_each_core(co) {
+		if (!(rxchain & BIT(co / B67_PHY_AC_CORE_STRIDE)))
+			continue;
 		b67_phy_rewrite(wl, 0x0072);
 		b67_phy_set(wl, 0x01a5, 0x0004);
 		b67_phy_rewrite(wl, 0x0168);
@@ -455,8 +461,9 @@ static void b67_phy_ac_tssi_regs(struct b67_wl *wl)
 	b67_radio_rewrite(wl, 0x06d);
 	b67_radio_rewrite(wl, 0x06e);
 	for_each_core(co)
-		b67_radio_rewrite_list(wl, co, radio_regs,
-				       ARRAY_SIZE(radio_regs));
+		if (rxchain & BIT(co / B67_PHY_AC_CORE_STRIDE))
+			b67_radio_rewrite_list(wl, co, radio_regs,
+					       ARRAY_SIZE(radio_regs));
 }
 
 /*
@@ -467,6 +474,7 @@ static int b67_phy_ac_tssi(struct b67_wl *wl)
 {
 	const u16 co3 = B67_PHY_AC_RX_TSSI_CORE * B67_PHY_AC_CORE_STRIDE;
 	struct b67_phy_ac *ac = &wl->ac;
+	u8 rxchain = b67_phy_ac_rxchain(wl);
 	unsigned int core;
 	u16 rx_tssi, rfseq_cores;
 	int err = 0;
@@ -482,10 +490,13 @@ static int b67_phy_ac_tssi(struct b67_wl *wl)
 	b67_phy_set(wl, 0x0722 + co3, 0x0002);
 	b67_phy_set(wl, 0x0722 + co3, 0x0008);
 	rfseq_cores = b67_phy_read(wl, B67_PHY_AC_RFSEQ_CORES);
-	b67_phy_rewrite(wl, B67_PHY_AC_RFSEQ_CORES);
-	b67_phy_rewrite(wl, B67_PHY_AC_RFSEQ_CORES);
+	/* rxchain in bits 3:0, then 15:12: 0xffbf, 0xffbb, 0xbfbb in R4 */
+	b67_phy_rmw(wl, B67_PHY_AC_RFSEQ_CORES, 0x000f, rxchain);
+	b67_phy_rmw(wl, B67_PHY_AC_RFSEQ_CORES, 0xf000, rxchain << 12);
 
 	for (core = 0; core < B67_PHY_AC_CORES; core++) {
+		if (!(rxchain & BIT(core)))
+			continue;
 		err = b67_phy_ac_idle_tssi_core(wl, core, &ac->idle_tssi[core]);
 		if (err)
 			break;
@@ -705,6 +716,8 @@ static void b67_phy_ac_cal_begin(struct b67_phy_ac_cal_run *r)
 	b67_phy_ac_tbl_unlock(wl);
 	b67_radio_read(wl, 0x039);
 	for (core = 0; core < B67_PHY_AC_CORES; core++) {
+		if (!(b67_phy_ac_rxchain(wl) & BIT(core)))
+			continue;
 		b67_phy_ac_tbl_lock(wl);
 		b67_phy_ac_txgain(wl, B67_PHY_AC_TXCAL_GAIN, true,
 				  &r->txcal_gain);
@@ -1099,13 +1112,16 @@ static int b67_phy_ac_txcal(struct b67_phy_ac_cal_run *r)
 	};
 	static const u16 zeros[2];
 	struct b67_wl *wl = r->wl;
+	u8 rxchain = b67_phy_ac_rxchain(wl);
 	struct b67_phy_ac_tone tone;
 	unsigned int core, i;
 	u16 co;
 	int err = 0;
 
+	/* A core outside rxchain keeps its radio, controls and gain (R4, R8) */
 	for (core = 0; core < B67_PHY_AC_CORES; core++)
-		b67_phy_ac_txcal_radio_setup(r, core);
+		if (rxchain & BIT(core))
+			b67_phy_ac_txcal_radio_setup(r, core);
 	r->gate = b67_phy_read(wl, B67_PHY_AC_TBL_GATE);
 	r->reg_040f = b67_phy_read(wl, 0x040f);
 	b67_phy_set(wl, 0x01a5, 0x0001);
@@ -1113,14 +1129,16 @@ static int b67_phy_ac_txcal(struct b67_phy_ac_cal_run *r)
 	b67_phy_rewrite(wl, 0x0072);
 	b67_phy_rewrite(wl, 0x040f);
 	for (core = 0; core < B67_PHY_AC_CORES; core++)
-		b67_phy_ac_txcal_rfctl(r, core);
+		if (rxchain & BIT(core))
+			b67_phy_ac_txcal_rfctl(r, core);
 	for (core = 0; core < B67_PHY_AC_CORES; core++)
 		b67_phy_rewrite(wl, B67_PHY_AC_TBL_GATE);
 	b67_phy_ac_gain_pulse(wl);
 	b67_phy_ac_tbl_lock(wl);
 	for (core = 0; core < B67_PHY_AC_CORES; core++)
-		b67_phy_ac_gain_swap(wl, core, &r->gain[core],
-				     &r->txcal_gain);
+		if (rxchain & BIT(core))
+			b67_phy_ac_gain_swap(wl, core, &r->gain[core],
+					     &r->txcal_gain);
 	b67_phy_ac_tbl_unlock(wl);
 	for (i = 0; i < 5; i++)
 		b67_phy_write(wl, 0x0060 + i, 0);
@@ -1235,16 +1253,20 @@ static void b67_phy_ac_txfir(struct b67_phy_ac_cal_run *r)
 static void b67_phy_ac_txcal_end(struct b67_phy_ac_cal_run *r)
 {
 	struct b67_wl *wl = r->wl;
+	u8 rxchain = b67_phy_ac_rxchain(wl);
 	unsigned int core, i;
 	u16 co;
 
 	b67_phy_ac_tbl_lock(wl);
 	for (core = 0; core < B67_PHY_AC_CORES; core++)
-		b67_phy_ac_gain_swap(wl, core, NULL, &r->gain[core]);
+		if (rxchain & BIT(core))
+			b67_phy_ac_gain_swap(wl, core, NULL, &r->gain[core]);
 	b67_phy_ac_tbl_unlock(wl);
 	b67_phy_clear(wl, 0x01a5, 0x0001);
 	b67_phy_clear(wl, B67_PHY_AC_RX_TSSI, 0x4000);
 	for (core = 0; core < B67_PHY_AC_CORES; core++) {
+		if (!(rxchain & BIT(core)))
+			continue;
 		co = core * B67_PHY_AC_CORE_STRIDE;
 		b67_phy_write(wl, 0x073e + co, r->rfctl_073e[core]);
 		for (i = 0; i < ARRAY_SIZE(b67_phy_ac_txcal_old); i++) {
@@ -1261,6 +1283,8 @@ static void b67_phy_ac_txcal_end(struct b67_phy_ac_cal_run *r)
 	b67_phy_write(wl, 0x040f, r->reg_040f);
 	b67_phy_ac_reset_cca(wl);
 	for (core = 0; core < B67_PHY_AC_CORES; core++) {
+		if (!(rxchain & BIT(core)))
+			continue;
 		co = core * B67_RADIO_20693_CORE_STRIDE;
 		for (i = 0; i < ARRAY_SIZE(b67_phy_ac_txcal_radio_regs); i++)
 			b67_radio_write(wl, b67_phy_ac_txcal_radio_regs[i] + co,
