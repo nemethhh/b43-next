@@ -84,6 +84,12 @@ unsigned long int_sqrt(unsigned long x)
 	return r;
 }
 
+/* hweight8() of a value not known at build time */
+unsigned int __sw_hweight32(unsigned int w)
+{
+	return __builtin_popcount(w);
+}
+
 /* What nvram/bcm47xx_sprom.c calls, for B67_NVRAM */
 
 static int h_kstrto(const char *s, unsigned int base, long long lo,
