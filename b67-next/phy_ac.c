@@ -1829,6 +1829,43 @@ static u16 b67_phy_ac_agc_clip(struct b67_wl *wl,
 	return 0x0020 | (x - g[a - 2]) / 3 << 7 | a << 1;
 }
 
+/*
+ * A core's 0x06e2 and 0x06e4 of the first AGC setting, from the core's rx
+ * gains: by k = trisoa - elnagain + 3. A table, no rule found. It fits the
+ * firmware's values in 495 windows of 93 runs on the RT-AC86U (router-batch1
+ * B and C: k 0-15 with elnagain 3, k 2-9 with elnagain 0-7 at trisoa 6 on
+ * 5 GHz). 40 and 80 MHz have the same values; the 2.4 GHz 40 MHz up (0x1803)
+ * has those of 20 MHz. Without SROM rev 11+ data, the old fixed value.
+ */
+static u16 b67_phy_ac_agc_clip1(struct b67_wl *wl,
+				const struct b67_phy_ac_tune *t,
+				unsigned int core, u16 fixed)
+{
+	static const u16 clip_2g[16] = {
+		0x0380, 0x0382, 0x0382, 0x0382, 0x0384, 0x0384, 0x0384, 0x0386,
+		0x0386, 0x0386, 0x0388, 0x0388, 0x0388, 0x0398, 0x0398, 0x0398,
+	};
+	static const u16 clip_5g[16] = {
+		0x0380, 0x0382, 0x0382, 0x0382, 0x0384, 0x0384, 0x0384, 0x0394,
+		0x0386, 0x0386, 0x0388, 0x0388, 0x0388, 0x0398, 0x0398, 0x0398,
+	};
+	static const u16 clip_5g_wide[16] = {
+		0x0204, 0x0284, 0x0284, 0x0206, 0x0206, 0x0208, 0x0208, 0x0288,
+		0x0218, 0x0218, 0x0298, 0x0318, 0x0318, 0x0398, 0x0398, 0x0398,
+	};
+	const struct ssbn_sprom_rxgains *rx;
+	int k;
+
+	if (wl->core->bus->sprom.revision < 11)
+		return fixed;
+	rx = b67_phy_ac_board_rxgains(wl, t, core);
+	/* Not traced outside 0-15 */
+	k = clamp(rx->triso[core] - rx->elnagain[core] + 3, 0, 15);
+	if (t->is_2g)
+		return clip_2g[k];
+	return t->mhz == 20 ? clip_5g[k] : clip_5g_wide[k];
+}
+
 static void b67_phy_ac_agc_core(struct b67_wl *wl,
 				const struct b67_phy_ac_tune *t,
 				const struct b67_phy_ac_agc *p,
@@ -1836,9 +1873,9 @@ static void b67_phy_ac_agc_core(struct b67_wl *wl,
 {
 	u16 co = core * B67_PHY_AC_CORE_STRIDE;
 	u16 r06e4 = p->clip_board ? b67_phy_ac_agc_clip(wl, t, core, p->r06e4) :
-				    p->r06e4;
+				    b67_phy_ac_agc_clip1(wl, t, core, p->r06e4);
 	u16 r06e2 = p->clip_board ? b67_phy_ac_agc_clip(wl, t, core, p->r06e2) :
-				    p->r06e2;
+				    b67_phy_ac_agc_clip1(wl, t, core, p->r06e2);
 	const u16 regs[][2] = {
 		{ 0x06de + co, p->r06de }, { 0x06df + co, p->r06df },
 		{ 0x06e0 + co, p->r06e0 }, { 0x06e1 + co, 0x0204 },
