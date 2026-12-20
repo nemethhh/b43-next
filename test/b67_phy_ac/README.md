@@ -33,7 +33,8 @@ enable after it, with the chanspec programmed before it; a calibration
 enable, after an up as an AP or the way back of the scan. The score is how
 many of the capture's ops the harness emits, in order (`trace.py score`, a
 diff); `check` fails under 99.9% for an init, a switch and a calibration,
-and under 99.3% for an up as an AP.
+and under 99.3% for an up as an AP. The scores of 2026-12-20, on this
+tree (the MAC's up: of an earlier date):
 
 | segment | ops | score |
 |---|---|---|
@@ -101,3 +102,74 @@ The misses are 10.28's own steps and values, which trace C of 10.28 on
 `MIN_24`. Within a scan the firmware skips the reload of the RX gain
 tables and the AGC's second setting; b67 does the full switch there too
 (`MIN_24_SCAN`).
+
+## The RT-AC86U, with the board's NVRAM file
+
+The ASUS RT-AC86U has two BCM4366c0 radios on PCI: a BCM43666 (chip
+0xaa92 rev 4) on 2.4 GHz in domain 0, and a BCM43664 on 5 GHz in domain
+1. Its captures are efw-monitor-dbg traces of the firmware 10.28.2
+(ucode 1128.17924) on each radio, one boot for each NVRAM variant: the
+board's brcmfmac file with one key set changed (boardflags4,
+sw_rxchain_mask, sw_txchain_mask, rxchain, the rxgains entries). Each
+boot is an AP at 2 dBm: on 2.4 GHz at 1/20, then 1 HT40+ (chanspec
+1803), after which hostapd went back to 20 MHz with a short up on 1001;
+on 5 GHz at 36/20, 38/40 and 42/80.
+They are not public yet (TODO: aleferri/b43-next-traces#14), and `check`
+does not run them.
+
+A window is an up, from the chanspec's shared memory write to the MAC's
+enable, or a calibration: a suspend of more than 20000 ops after an
+up's enable, to the enable. Each is run with the boot's own NVRAM file,
+the oracle and the score as `check` makes them:
+
+```sh
+B67_NVRAM=A0.txt:0 ./b67-phy-ac build/w.oracle init 1001 1001
+B67_NVRAM=R0a.txt:1 ./b67-phy-ac build/w.oracle cal d826 d826
+```
+
+The scores of 2026-12-20, on this tree:
+
+| segment | windows (boots) | ops | score |
+|---|---|---|---|
+| 2.4 GHz ups, 1001 three times and 1803 | 68 (17) | 39200-40187 | 92.39% to 93.75% |
+| 2.4 GHz short up after 1803 (run as a full init) | 16 (16) | 20973-21444 | 84.81% to 85.00% |
+| 5 GHz ups at 20 MHz (d024) | 27 (9) | 42539-42968 | 91.34% to 93.42% |
+| 5 GHz ups at 40 MHz (d826) | 18 (9) | 42532-43027 | 90.69% to 92.70% |
+| 5 GHz ups at 80 MHz (e02a) | 9 (9) | 42847-43148 | 90.85% to 92.32% |
+| 2.4 GHz calibrations, R8 apart | 22 (11) | 29293-36169 | 96.12% to 97.16% |
+| R8's calibrations | 4 (1) | 12355-62339 | 32.11% to 52.45% |
+| 5 GHz calibrations, 20, 40 and 80 MHz | 15 (5) | 29603-58721 | 97.62% to 98.52% |
+
+The boots are: 2.4 GHz A0, A0r, A7, A12, G1, R0-R4 and R6-R12; 5 GHz
+R0a, R5, Q0, Q6, Q15, F1, Y1, E1 and E2. The misses include 10.28's own
+steps, as on the AP-344 (`MIN_24`), and the open items of
+[`docs/b67-4366c0-todo.md`](../../docs/b67-4366c0-todo.md) (inference:
+not counted one by one).
+
+These captures guided the implementation. The board data rules (the FEM
+control table, the estimated TX power tables, 0x06f9, the chain masks,
+both AGC settings' 0x06e2/0x06e4, the calibration's RX core setstate and
+its RX IQ search) were fitted on these boots, so the table above shows
+the fit, not an independent test. Checks independent of the fit:
+
+- `check`, and `check` with the AP-344's trace A (its six ups and
+  calibrations), give the same results as before the RT-AC86U changes
+  (2026-12-20). These run without `B67_NVRAM`, so they check the
+  default path only. Traces D and E were not run.
+- The FEM control table and the estimated TX power tables, found on the
+  RT-AC86U, gave the firmware's values on the AP-344's 2.4 and 5 GHz
+  traces with the AP-344's NVRAM file, when they were made (their
+  commits).
+- 0x06f9 (trisoa + 4) was found on 5 GHz, then traced on 2.4 GHz for all
+  16 values (G1-G4), before b67 used it there.
+- The bands from the board's devid: against a boot for each devid from
+  0x4300 to 0x43ff.
+
+Replay defaults that change the result: the harness answers each
+register's reads in their order. So a change in how often b67 reads
+0x019e moves the score of the short up after 1803, which has no gate
+init, by up to 0.2%, and b67 stops in R8's calibrations at a 0x0403 poll
+that has no more reads. The short up is run as a full init. The RX core
+setstate before each calibration was scored with a local mode of the
+harness that is not in the tree: 59 of 74 ops (58 of 73 in three) in
+each of 40 calibrations of 17 boots.
