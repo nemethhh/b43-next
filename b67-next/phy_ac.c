@@ -337,8 +337,8 @@ static void b67_phy_ac_1688_init(struct b67_wl *wl)
 }
 
 /*
- * boardflags4: the RX cores come from the NVRAM's sw_rxchain_mask too
- * (traced on the RT-AC86U, router-batch1 A)
+ * boardflags4: the RX cores come from the NVRAM's sw_rxchain_mask too, and
+ * the TX chains from sw_txchain_mask (traced on the RT-AC86U, router-batch1 A)
  */
 #define B67_BFL4_SW_CHAINS	BIT(8)
 
@@ -370,13 +370,21 @@ u8 b67_phy_ac_rxcores(struct b67_wl *wl)
  */
 void b67_phy_ac_override_clear(struct b67_wl *wl)
 {
+	const struct ssbn_sprom *sprom = &wl->core->bus->sprom;
 	u16 co;
 
 	b67_phy_ac_mac_check(wl);
-	for_each_core(co) {
-		b67_phy_clear(wl, 0x0725 + co, 0x0001);
-		b67_phy_clear(wl, 0x0725 + co, 0x0200);
-		b67_phy_clear(wl, 0x0725 + co, 0x0040);
+	/*
+	 * With B67_BFL4_SW_CHAINS the firmware clears 0x0725 only when
+	 * sw_txchain_mask is 0xf (traced with 0xf, 0xb, 0x7, 0x3, 0 and no key)
+	 */
+	if (!(sprom->boardflags4 & B67_BFL4_SW_CHAINS) ||
+	    sprom->sw_txchain_mask == 0xf) {
+		for_each_core(co) {
+			b67_phy_clear(wl, 0x0725 + co, 0x0001);
+			b67_phy_clear(wl, 0x0725 + co, 0x0200);
+			b67_phy_clear(wl, 0x0725 + co, 0x0040);
+		}
 	}
 	for_each_core(co) {
 		b67_phy_clear(wl, 0x0601 + co, 0x0100);
@@ -2620,6 +2628,8 @@ static void b67_phy_ac_up_regs(struct b67_wl *wl)
 		{ 0x5740, 0x0100 }, { 0x5741, 0x8000 }, { 0x5742, 0x0300 },
 		{ 0x5743, 0x0100 }, { 0x5744, 0x8000 }, { 0x5745, 0x0300 },
 	};
+	const struct ssbn_sprom *sprom = &wl->core->bus->sprom;
+	unsigned int txchains = B67_PHY_AC_CORES;
 	u16 off;
 
 	b67_phy_rmw(wl, 0x1030, 0x0100, 0x0100);
@@ -2682,7 +2692,15 @@ static void b67_phy_ac_up_regs(struct b67_wl *wl)
 	b67_shm_write16(wl, B67_SHM_SHARED, 0x0398, 0x030f);
 	b67_shm_write16(wl, B67_SHM_SHARED, 0x039a, 0x0f07);
 	b67_phy_rewrite(wl, 0x10f7);
-	b67_phy_rewrite(wl, 0x10f7);
+	/*
+	 * Bits 7:6: the number of TX chains - 1. With B67_BFL4_SW_CHAINS, the
+	 * chains of sw_txchain_mask; mask 0 or no key gives 4 (traced with
+	 * 0xf, 0xb, 0x7, 0x3, 0 and no key).
+	 */
+	if ((sprom->boardflags4 & B67_BFL4_SW_CHAINS) &&
+	    (sprom->sw_txchain_mask & 0xf))
+		txchains = hweight8(sprom->sw_txchain_mask & 0xf);
+	b67_phy_rmw(wl, 0x10f7, 0x00c0, (txchains - 1) << 6);
 	b67_shm_read16(wl, B67_SHM_SHARED, 0x0030);
 	b67_shm_read16(wl, B67_SHM_SHARED, 0x0034);
 	b67_phy_ac_shm_counters(wl, 0x1068, 7);
