@@ -25,7 +25,7 @@ integrated WLAN.
 | LCN | yes | HT20, A-MPDUs both ways, RX A-MSDUs |
 | LCN40 | yes | 2.4 GHz, HT at 20 and 40 MHz (40 MHz TBT), A-MPDUs and A-MSDUs both ways |
 | AC | yes | VHT up to 80 MHz on both bands, A-MPDUs and A-MSDUs both ways; radar channels with `B43_NEXT_DFS=y` |
-| AC (b67) | yes | the BCM4366c0 on the Aruba AP-344: VHT up to 80 MHz on 5 GHz with A-MPDUs and A-MSDUs both ways, HT up to 40 MHz on 2.4 GHz. The ASUS RT-AC86U: TBT, compared with the firmware's traces only |
+| AC (b67) | yes | the BCM4366c0 on the Aruba AP-344: VHT up to 80 MHz on 5 GHz with A-MPDUs and A-MSDUs both ways, HT up to 40 MHz on 2.4 GHz. The ASUS RT-AC86U: both radios as access points, HT up to 40 MHz on 2.4 GHz and VHT up to 80 MHz on 5 GHz (open items in [`docs/b67-4366c0-todo.md`](docs/b67-4366c0-todo.md)) |
 
 TBT: to be tested on hardware. The PHY and radio revisions each family
 takes are in [`docs/driver-status.md`](docs/driver-status.md).
