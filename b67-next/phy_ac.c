@@ -1611,6 +1611,8 @@ struct b67_phy_ac_agc {
 	u16 r06de, r06df, r06e0, r06e4, r06e2;
 	/* Of 2.4 GHz: radio 0x0c3, in place of 5 GHz's 0x0b6 */
 	u16 radio_0c3;
+	/* 0x06e2 and 0x06e4 from the board's rx gains, see b67_phy_ac_agc_clip() */
+	bool clip_board;
 };
 
 static const struct b67_phy_ac_agc b67_phy_ac_agcs[2][2] = {
@@ -1634,7 +1636,7 @@ static const struct b67_phy_ac_agc b67_phy_ac_agcs[2][2] = {
 		.r06dc = 0x03a8, .r06dd = 0x1204,
 		.rfseq_f9 = 0x41d4, .rfseq_f6 = 0x0061,
 		.r06de = 0x00a8, .r06df = 0x0204, .r06e0 = 0x00a4,
-		.r06e4 = 0x0028, .r06e2 = 0x0028,
+		.r06e4 = 0x0028, .r06e2 = 0x0028, .clip_board = true,
 	},
 	}, {
 	{
@@ -1657,6 +1659,7 @@ static const struct b67_phy_ac_agc b67_phy_ac_agcs[2][2] = {
 		.rfseq_f9 = 0x41d4, .rfseq_f6 = 0x0062,
 		.r06de = 0x0128, .r06df = 0x0204, .r06e0 = 0x00a4,
 		.r06e4 = 0x00a8, .r06e2 = 0x00a8, .radio_0c3 = 0x0006,
+		.clip_board = true,
 	},
 	},
 };
@@ -1769,16 +1772,55 @@ static void b67_phy_ac_agc_core_gains(struct b67_wl *wl,
  * 2 of 0x06ee and the radio's 0x0b6. The second time a setting is loaded its
  * read-modify-writes change nothing.
  */
+/*
+ * A core's 0x06e2 and 0x06e4 of the second AGC setting, from the core's rx
+ * gains: bits 3:1 A and bits 9:7 B, with X = 2 * (trisoa - elnagain) + 7.
+ * A is the largest of 2, 3, 4 whose step g(A) is not above X, and B is
+ * (X - g(A)) / 3. g(A) is 0, 7, 11 on 5 GHz and 0, 6, 12 on 2.4 GHz. Fitted
+ * to the firmware's values (router-batch1 C): 5 GHz trisoa 0-15 and
+ * elnagain 0-7, 2.4 GHz trisoa 0-15 with elnagain 3. Without SROM rev 11+
+ * data, the old fixed value.
+ */
+static u16 b67_phy_ac_agc_clip(struct b67_wl *wl,
+			       const struct b67_phy_ac_tune *t,
+			       unsigned int core, u16 fixed)
+{
+	static const u8 steps_5g[3] = { 0, 7, 11 };
+	static const u8 steps_2g[3] = { 0, 6, 12 };
+	const u8 *g = t->is_2g ? steps_2g : steps_5g;
+	const struct ssbn_sprom_rxgains *rx;
+	unsigned int a;
+	int x;
+
+	if (wl->core->bus->sprom.revision < 11)
+		return fixed;
+	rx = b67_phy_ac_board_rxgains(wl, t, core);
+	/* The traces have X from 1 to 31; the clamp keeps A and B in range */
+	x = clamp(2 * (rx->triso[core] - rx->elnagain[core]) + 7, 0, 31);
+	if (x >= g[2])
+		a = 4;
+	else if (x >= g[1])
+		a = 3;
+	else
+		a = 2;
+	return 0x0020 | (x - g[a - 2]) / 3 << 7 | a << 1;
+}
+
 static void b67_phy_ac_agc_core(struct b67_wl *wl,
+				const struct b67_phy_ac_tune *t,
 				const struct b67_phy_ac_agc *p,
 				unsigned int core, u16 r06ee, u16 radio_0b6)
 {
 	u16 co = core * B67_PHY_AC_CORE_STRIDE;
+	u16 r06e4 = p->clip_board ? b67_phy_ac_agc_clip(wl, t, core, p->r06e4) :
+				    p->r06e4;
+	u16 r06e2 = p->clip_board ? b67_phy_ac_agc_clip(wl, t, core, p->r06e2) :
+				    p->r06e2;
 	const u16 regs[][2] = {
 		{ 0x06de + co, p->r06de }, { 0x06df + co, p->r06df },
 		{ 0x06e0 + co, p->r06e0 }, { 0x06e1 + co, 0x0204 },
-		{ 0x06e4 + co, p->r06e4 }, { 0x06e5 + co, 0x0208 },
-		{ 0x06e2 + co, p->r06e2 }, { 0x06e3 + co, 0x0208 },
+		{ 0x06e4 + co, r06e4 }, { 0x06e5 + co, 0x0208 },
+		{ 0x06e2 + co, r06e2 }, { 0x06e3 + co, 0x0208 },
 	};
 	unsigned int i;
 
@@ -1829,7 +1871,7 @@ static void b67_phy_ac_agc_setting(struct b67_wl *wl,
 		b67_phy_rewrite(wl, 0x01aa);
 		b67_phy_read(wl, 0x06e8);
 		for (core = 0; core < B67_PHY_AC_CORES; core++)
-			b67_phy_ac_agc_core(wl, p, core, r06ee, radio_0b6);
+			b67_phy_ac_agc_core(wl, t, p, core, r06ee, radio_0b6);
 		b67_phy_read(wl, 0x06dc);
 		b67_phy_read(wl, 0x06dd);
 	}
