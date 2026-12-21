@@ -1208,6 +1208,7 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	err = ieee80211_register_hw(hw);
 	if (err)
 		goto err_fw;
+	b67_ac_dma_debugfs(wl->ac_dev->dma, hw->wiphy->debugfsdir);
 	dev_info(&core->dev, "BCM4366c0, rev 65: %s\n",
 		 b67_chanspec_2g(wl->chanspec) ? "2.4 GHz" : "5 GHz");
 	return 0;

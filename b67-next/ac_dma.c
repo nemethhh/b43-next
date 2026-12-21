@@ -18,8 +18,10 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/debugfs.h>
 #include <linux/dma-mapping.h>
 #include <linux/etherdevice.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/unaligned.h>
 #include <net/mac80211.h>
@@ -227,6 +229,62 @@ struct b67_ac_rxq {
 	u8 pieces;
 };
 
+/*
+ * debugfs b67_txlog: the frames posted and the TX statuses read, in the text
+ * of efw-monitor-dbg's EFM3 records, to compare with a trace of the chip's own
+ * firmware. A frame keeps its offload and TX headers and its 802.11 header with
+ * every address as 0, as the tracer's copy: no body, no key.
+ */
+#define B67_AC_LOG_MAX		65536	/* Records of the ring, at most */
+#define B67_AC_LOG_HDR_MAX	36	/* QoS data with A4 and HTC */
+#define B67_AC_LOG_COPY		(B67_AC_TOE_LEN + B67_AC_TXH_LEN + \
+				 B67_AC_LOG_HDR_MAX)
+#define B67_AC_LOG_BATCH	256	/* Records a read takes under the lock */
+#define B67_AC_LOG_CTL_WRAPPER	0x0070	/* Control frame subtype 7 */
+
+enum b67_ac_log_kind {
+	B67_AC_LOG_TX,
+	B67_AC_LOG_TXS,
+	B67_AC_LOG_GAP,
+};
+
+/* Why a copy has no 802.11 header: efw-monitor-dbg's TXC_* */
+enum b67_ac_log_copy {
+	B67_AC_LOG_OK,
+	B67_AC_LOG_FC = 3,		/* Not understood: the TX header only */
+	B67_AC_LOG_SPLIT,		/* Not in the buffer: the TX header only */
+};
+
+struct b67_ac_log_rec {
+	u64 ns;
+	u8 kind;
+	u8 fifo;
+	u8 reason;			/* Of a frame, B67_AC_LOG_OK or not */
+	u8 len;				/* Of a frame, the bytes copied */
+	union {
+		struct {
+			u32 desc[2][4];	/* Transmit and AQM, as posted */
+			u32 addr[2];	/* Their bus addresses, low 32 bits */
+			u32 mpdu;	/* The bytes after the TX header */
+			u32 fc_hdr;	/* Frame control | header length << 16 */
+			/* Printed 16 at a time, as the tracer: 0 after them */
+			u8 bytes[ALIGN(B67_AC_LOG_COPY, 16)];
+		} tx;
+		u32 txs[8];
+		u32 dropped;
+	};
+};
+
+/* A ring that never overwrites: records that find it full are counted */
+struct b67_ac_log {
+	spinlock_t lock;
+	struct b67_ac_log_rec *recs;	/* None while off */
+	unsigned int max;
+	unsigned int first;
+	unsigned int n;
+	unsigned int dropped;		/* Since the last record kept */
+};
+
 struct b67_ac_dma {
 	struct b67_wl *wl;
 	struct device *dev;
@@ -236,6 +294,7 @@ struct b67_ac_dma {
 	spinlock_t lock;		/* The transmit queues and INDQSEL */
 	struct b67_ac_txq txq[B67_AC_TXQS];
 	struct b67_ac_rxq rxq[B67_LMAC_RX_FIFOS_MAX];
+	struct b67_ac_log log;
 };
 
 static u64 b67_ac_bus(struct b67_ac_dma *d, dma_addr_t a)
@@ -305,11 +364,13 @@ struct b67_ac_dma *b67_ac_dma_alloc(struct b67_wl *wl)
 	d->dev = wl->core->dma_dev;
 	d->ext = bcmn_core_dma_translation(wl->core);
 	spin_lock_init(&d->lock);
+	spin_lock_init(&d->log.lock);
 	return d;
 }
 
 void b67_ac_dma_free(struct b67_ac_dma *d)
 {
+	kvfree(d->log.recs);
 	kfree(d);
 }
 
@@ -801,6 +862,146 @@ static unsigned int b67_ac_txq_len(const struct b67_ac_txq *q)
 	return (q->head - q->tail) % B67_AC_DESCS;
 }
 
+/* A new record of the log, with its lock held; NULL if off or full */
+static struct b67_ac_log_rec *b67_ac_log_rec(struct b67_ac_log *l, u8 kind,
+					     u8 fifo)
+{
+	struct b67_ac_log_rec *r;
+
+	if (!l->recs)
+		return NULL;
+	/* The drops go where they were, before the next record kept */
+	if (l->dropped && l->n + 1 < l->max) {
+		r = &l->recs[(l->first + l->n++) % l->max];
+		r->kind = B67_AC_LOG_GAP;
+		r->dropped = l->dropped;
+		l->dropped = 0;
+	}
+	if (l->dropped || l->n == l->max) {
+		l->dropped++;
+		return NULL;
+	}
+	r = &l->recs[(l->first + l->n++) % l->max];
+	r->ns = ktime_get_ns();
+	r->kind = kind;
+	r->fifo = fifo;
+	return r;
+}
+
+/*
+ * The length of the 802.11 header with frame control @fc, and the end of its
+ * addresses @aend and its fourth address @a4 (or 0), as efw-monitor-dbg's
+ * frame copy has them (802.11-2020 9.3). 0 if not understood.
+ */
+static unsigned int b67_ac_log_hdrlen(u16 fc, unsigned int *aend,
+				      unsigned int *a4)
+{
+	const u16 ds = IEEE80211_FCTL_TODS | IEEE80211_FCTL_FROMDS;
+	const u16 stype = fc & IEEE80211_FCTL_STYPE;
+	unsigned int len = 24;
+
+	*a4 = 0;
+	*aend = 22;
+	if (fc & IEEE80211_FCTL_VERS)
+		return 0;
+	switch (fc & IEEE80211_FCTL_FTYPE) {
+	case IEEE80211_FTYPE_MGMT:
+		if (fc & IEEE80211_FCTL_ORDER)
+			len += 4;
+		return len;
+	case IEEE80211_FTYPE_DATA:
+		if ((fc & ds) == ds) {
+			*a4 = len;
+			len += ETH_ALEN;
+		}
+		if (fc & IEEE80211_STYPE_QOS_DATA) {
+			len += 2;
+			if (fc & IEEE80211_FCTL_ORDER)
+				len += 4;
+		}
+		return len;
+	case IEEE80211_FTYPE_CTL:
+		if (stype == B67_AC_LOG_CTL_WRAPPER)
+			return 0;
+		if (stype == IEEE80211_STYPE_CTS || stype == IEEE80211_STYPE_ACK) {
+			*aend = 10;
+			return 10;
+		}
+		*aend = 16;
+		return stype == IEEE80211_STYPE_BACK_REQ ? 20 : 16;
+	}
+	return 0;
+}
+
+/*
+ * Of the frame just posted in @slot of @fifo, with the queues' lock. Not
+ * inline: the TX path stays as it was while the log is off.
+ */
+static noinline void b67_ac_log_tx(struct b67_ac_dma *d, unsigned int fifo,
+				   unsigned int slot)
+{
+	const unsigned int txh = B67_AC_TOE_LEN + B67_AC_TXH_LEN;
+	const struct sk_buff *skb = d->txq[fifo].skb[slot];
+	const struct b67_dmadesc64 *desc[2] = {
+		&d->ring[fifo][slot],
+		&d->ring[B67_AC_RING_AQM(fifo)][slot],
+	};
+	unsigned int i, hdr, aend, a4;
+	struct b67_ac_log_rec *r;
+	u16 fc;
+
+	spin_lock_bh(&d->log.lock);
+	r = b67_ac_log_rec(&d->log, B67_AC_LOG_TX, fifo);
+	if (!r)
+		goto out;
+	for (i = 0; i < 2; i++) {
+		r->tx.desc[i][0] = le32_to_cpu(desc[i]->control0);
+		r->tx.desc[i][1] = le32_to_cpu(desc[i]->control1);
+		r->tx.desc[i][2] = le32_to_cpu(desc[i]->address_low);
+		r->tx.desc[i][3] = le32_to_cpu(desc[i]->address_high);
+	}
+	r->tx.addr[0] = lower_32_bits(b67_ac_desc_bus(d, fifo, slot));
+	r->tx.addr[1] = lower_32_bits(b67_ac_desc_bus(d, B67_AC_RING_AQM(fifo),
+						      slot));
+	r->tx.mpdu = skb->len - txh;
+	r->tx.fc_hdr = 0;
+	memset(r->tx.bytes, 0, sizeof(r->tx.bytes));
+
+	r->reason = B67_AC_LOG_SPLIT;
+	r->len = txh;
+	if (skb->len >= txh + 2) {
+		fc = get_unaligned_le16(skb->data + txh);
+		hdr = b67_ac_log_hdrlen(fc, &aend, &a4);
+		if (!hdr)
+			r->reason = B67_AC_LOG_FC;
+		else if (txh + hdr <= skb->len) {
+			r->reason = B67_AC_LOG_OK;
+			r->len = txh + hdr;
+			r->tx.fc_hdr = fc | hdr << 16;
+		}
+	}
+	memcpy(r->tx.bytes, skb->data, r->len);
+	if (r->reason == B67_AC_LOG_OK) {
+		memset(r->tx.bytes + txh + 4, 0, aend - 4);
+		if (a4)
+			memset(r->tx.bytes + txh + a4, 0, ETH_ALEN);
+	}
+out:
+	spin_unlock_bh(&d->log.lock);
+}
+
+/* Of a TX status's eight words */
+static noinline void b67_ac_log_txs(struct b67_ac_dma *d, const u32 *w)
+{
+	struct b67_ac_log_rec *r;
+
+	spin_lock_bh(&d->log.lock);
+	r = b67_ac_log_rec(&d->log, B67_AC_LOG_TXS, 0);
+	if (r)
+		memcpy(r->txs, w, sizeof(r->txs));
+	spin_unlock_bh(&d->log.lock);
+}
+
 /* The engines of @fifo to its queue's head, through INDQSEL */
 static void b67_ac_tx_kick(struct b67_ac_dma *d, unsigned int fifo)
 {
@@ -861,6 +1062,8 @@ static int __b67_ac_dma_tx(struct b67_ac_dma *d, struct ieee80211_sta *sta,
 		    B67_AC_AQM1_LONG | (mpdu & B67_AC_AQM1_LEN),
 		    map + B67_AC_TOE_LEN);
 	q->head = (slot + 1) % B67_AC_DESCS;
+	if (unlikely(READ_ONCE(d->log.recs)))
+		b67_ac_log_tx(d, fifo, slot);
 	b67_ac_tx_kick(d, fifo);
 	return 0;
 }
@@ -1104,6 +1307,8 @@ void b67_ac_dma_txstatus(struct b67_ac_dma *d)
 			return;
 		for (i = 1; i < 8; i++)
 			w[i] = b67_read32(wl, B67_MMIO_XMITSTAT_0 + 4 * (i % 4));
+		if (unlikely(READ_ONCE(d->log.recs)))
+			b67_ac_log_txs(d, w);
 		fifo = (w[0] >> 16) & B67_AC_FID_FIFO;
 		if (fifo >= B67_AC_TXQS)
 			continue;
@@ -1414,4 +1619,198 @@ void b67_ac_dma_rx(struct b67_ac_dma *d)
 					(q->next + B67_AC_RX_POSTED) %
 					B67_AC_DESCS)));
 	}
+}
+
+/* The records a read of b67_txlog took, then the drops after them */
+struct b67_ac_log_snap {
+	unsigned int n;
+	unsigned int dropped;
+	struct b67_ac_log_rec recs[];
+};
+
+static const char * const b67_ac_log_reason[] = {
+	"ok", "noram", "flen", "fc", "split",
+};
+
+static void b67_ac_log_show_tx(struct seq_file *s,
+			       const struct b67_ac_log_rec *r)
+{
+	const u8 *b = r->tx.bytes;
+	unsigned int i;
+
+	seq_printf(s, "# txd: xmt q%02u %04x: %08x %08x %08x %08x\n",
+		   r->fifo, r->tx.addr[0] & 0xffff, r->tx.desc[0][0],
+		   r->tx.desc[0][1], r->tx.desc[0][2], r->tx.desc[0][3]);
+	seq_printf(s, "# txcopy: %u bytes, %s, flen %u, mpdu %d, fc %04x hdr %u, desc %08x\n",
+		   r->len, b67_ac_log_reason[r->reason],
+		   get_unaligned_le16(b + B67_AC_TOE_LEN +
+				      offsetof(struct b67_ac_txh, frame_len)),
+		   r->tx.mpdu, r->tx.fc_hdr & 0xffff, r->tx.fc_hdr >> 16,
+		   r->tx.addr[0]);
+	for (i = 0; i < r->len; i += 16)
+		seq_printf(s, "# txbytes: +%03x %16ph\n", i, b + i);
+	seq_printf(s, "# txd: aqm q%02u %04x: %08x %08x %08x %08x\n",
+		   r->fifo, r->tx.addr[1] & 0xffff, r->tx.desc[1][0],
+		   r->tx.desc[1][1], r->tx.desc[1][2], r->tx.desc[1][3]);
+}
+
+/* As b43trace mmio2ops --txstatus, with b67_ac_dma_txstatus()'s fields */
+static void b67_ac_log_show_txs(struct seq_file *s, const u32 *w)
+{
+	u16 fid = w[0] >> 16;
+
+	seq_printf(s, "# txstatus: fid %04x q %u idx %u mpdus %lu acked %u ssn %lu tries %u/%u/%u/%u ackd %u/%u/%u/%u; %08x %08x %08x %08x %08x %08x %08x %08x\n",
+		   fid, fid & B67_AC_FID_FIFO, fid >> B67_AC_FID_SLOT_SHIFT,
+		   FIELD_GET(B67_AC_TXS_MPDUS, w[0]),
+		   !!(w[0] & B67_AC_TXS_ACKED), FIELD_GET(B67_AC_TXS_SSN, w[1]),
+		   b67_ac_txs_tries(w, 0), b67_ac_txs_tries(w, 1),
+		   b67_ac_txs_tries(w, 2), b67_ac_txs_tries(w, 3),
+		   b67_ac_txs_acked(w, 0), b67_ac_txs_acked(w, 1),
+		   b67_ac_txs_acked(w, 2), b67_ac_txs_acked(w, 3),
+		   w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+}
+
+static int b67_ac_log_show(struct seq_file *s, void *v)
+{
+	const struct b67_ac_log_snap *snap = s->private;
+	const struct b67_ac_log_rec *r = v;
+
+	if (r == &snap->recs[snap->n]) {
+		seq_printf(s, "# gap: %u dropped\n", snap->dropped);
+		return 0;
+	}
+	if (r->kind == B67_AC_LOG_GAP) {
+		seq_printf(s, "# gap: %u dropped\n", r->dropped);
+		return 0;
+	}
+	seq_printf(s, "# ktime: %llu\n", r->ns);
+	if (r->kind == B67_AC_LOG_TX)
+		b67_ac_log_show_tx(s, r);
+	else
+		b67_ac_log_show_txs(s, r->txs);
+	return 0;
+}
+
+/* The records, then a line of the drops after them if there were any */
+static void *b67_ac_log_start(struct seq_file *s, loff_t *pos)
+{
+	struct b67_ac_log_snap *snap = s->private;
+
+	if (*pos < snap->n + !!snap->dropped)
+		return &snap->recs[*pos];
+	return NULL;
+}
+
+static void *b67_ac_log_next(struct seq_file *s, void *v, loff_t *pos)
+{
+	++*pos;
+	return b67_ac_log_start(s, pos);
+}
+
+static void b67_ac_log_stop(struct seq_file *s, void *v)
+{
+}
+
+static const struct seq_operations b67_ac_log_seq = {
+	.start = b67_ac_log_start,
+	.next = b67_ac_log_next,
+	.stop = b67_ac_log_stop,
+	.show = b67_ac_log_show,
+};
+
+/* Takes the records kept, a batch at a time under the lock */
+static int b67_ac_log_open(struct inode *inode, struct file *file)
+{
+	struct b67_ac_dma *d = inode->i_private;
+	struct b67_ac_log *l = &d->log;
+	struct b67_ac_log_snap *snap;
+	unsigned int max, k, i;
+	int err;
+
+	spin_lock_bh(&l->lock);
+	max = l->n;
+	spin_unlock_bh(&l->lock);
+	/* One more for the line of the drops */
+	snap = kvzalloc(struct_size(snap, recs, max + 1), GFP_KERNEL);
+	if (!snap)
+		return -ENOMEM;
+	do {
+		spin_lock_bh(&l->lock);
+		k = l->recs ? min3(l->n, max - snap->n, B67_AC_LOG_BATCH) : 0;
+		for (i = 0; i < k; i++) {
+			snap->n++;
+			snap->recs[snap->n - 1] = l->recs[l->first];
+			l->first = (l->first + 1) % l->max;
+		}
+		l->n -= k;
+		/* Drops come after all records kept: see b67_ac_log_rec() */
+		if (!l->n) {
+			snap->dropped = l->dropped;
+			l->dropped = 0;
+		}
+		spin_unlock_bh(&l->lock);
+	} while (k == B67_AC_LOG_BATCH);
+	err = seq_open(file, &b67_ac_log_seq);
+	if (err) {
+		kvfree(snap);
+		return err;
+	}
+	((struct seq_file *)file->private_data)->private = snap;
+	return 0;
+}
+
+static int b67_ac_log_release(struct inode *inode, struct file *file)
+{
+	kvfree(((struct seq_file *)file->private_data)->private);
+	return seq_release(inode, file);
+}
+
+/* A new ring of that many records, empty; 0 turns the log off */
+static ssize_t b67_ac_log_write(struct file *file, const char __user *ubuf,
+				size_t count, loff_t *ppos)
+{
+	struct b67_ac_dma *d = file_inode(file)->i_private;
+	struct b67_ac_log_rec *recs = NULL, *old;
+	unsigned int max;
+	int err;
+
+	err = kstrtouint_from_user(ubuf, count, 0, &max);
+	if (err)
+		return err;
+	if (max > B67_AC_LOG_MAX)
+		return -EINVAL;
+	if (max) {
+		recs = kvcalloc(max, sizeof(*recs), GFP_KERNEL);
+		if (!recs)
+			return -ENOMEM;
+	}
+	spin_lock_bh(&d->log.lock);
+	old = d->log.recs;
+	WRITE_ONCE(d->log.recs, recs);
+	d->log.max = max;
+	d->log.first = 0;
+	d->log.n = 0;
+	d->log.dropped = 0;
+	spin_unlock_bh(&d->log.lock);
+	kvfree(old);
+	return count;
+}
+
+static const struct file_operations b67_ac_log_fops = {
+	.owner = THIS_MODULE,
+	.open = b67_ac_log_open,
+	.read = seq_read,
+	.write = b67_ac_log_write,
+	.llseek = seq_lseek,
+	.release = b67_ac_log_release,
+};
+
+/*
+ * b67_txlog in the wiphy's directory. Write: the ring's records (1 to 65536),
+ * which starts the log anew, or 0, which stops it (the default). Read: the
+ * records since the last read, which takes them.
+ */
+void b67_ac_dma_debugfs(struct b67_ac_dma *d, struct dentry *dir)
+{
+	debugfs_create_file("b67_txlog", 0600, dir, d, &b67_ac_log_fops);
 }

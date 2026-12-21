@@ -8,6 +8,7 @@
 struct b67_wl;
 struct b67_ac_dma;
 struct b67_lmac_rings;
+struct dentry;
 struct ieee80211_sta;
 struct sk_buff;
 
@@ -38,5 +39,6 @@ bool b67_ac_dma_group_empty(struct b67_ac_dma *d);
 void b67_ac_dma_txstatus(struct b67_ac_dma *d);
 void b67_ac_dma_rx(struct b67_ac_dma *d);
 bool b67_ac_dma_pending(struct b67_ac_dma *d);
+void b67_ac_dma_debugfs(struct b67_ac_dma *d, struct dentry *dir);
 
 #endif /* B67_AC_DMA_H_ */
