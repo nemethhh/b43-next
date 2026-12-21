@@ -113,6 +113,8 @@ bool bcmn_wait_value(struct bcmn_device *core, u16 reg, u32 mask, u32 value,
 static void bcmn_release_core_dev(struct device *dev)
 {
 	struct bcmn_device *core = container_of(dev, struct bcmn_device, dev);
+
+	of_node_put(core->dev.of_node);
 	if (core->io_addr)
 		iounmap(core->io_addr);
 	if (core->io_wrap)
@@ -244,6 +246,9 @@ void bcmn_prepare_core(struct bcmn_bus *bus, struct bcmn_device *core)
 	case BCMN_HOSTTYPE_PCI:
 		core->dma_dev = bus->dev;
 		core->irq = bus->host_pci->irq;
+		/* The wiphy's device: cfg80211 reads the card's DT node from it */
+		if (core->id.id == BCMN_CORE_80211 && !core->dev.of_node)
+			device_set_of_node_from_dev(&core->dev, bus->dev);
 		break;
 	case BCMN_HOSTTYPE_SOC:
 		if (IS_ENABLED(CONFIG_OF) && bus->dev) {
