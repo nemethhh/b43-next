@@ -732,17 +732,27 @@ static void b67_ac_txh_rates(struct b67_wl *wl, struct b67_ac_txh *h,
 }
 
 /*
- * The VHT rates of a frame to the beamformee, as the firmware with txbf 1.
- * The microcode sounds the station only with such frames.
+ * The VHT rates of a frame to the beamformee, as the firmware with txbf 1,
+ * but only those at the station's full width in the channel. The microcode
+ * sounds the station only with such frames, at the frame's width (the report
+ * in PHY 0x0440). After a sounding at 20 or 40 MHz on an 80 MHz channel, the
+ * 80 MHz frames failed until the next sounding at 80 MHz.
  */
-static void b67_ac_txh_bfm(struct b67_ac_txh *h)
+static void b67_ac_txh_bfm(struct b67_wl *wl, struct b67_ac_txh *h,
+			   const struct ieee80211_sta *sta)
 {
+	const unsigned int bw = min_t(unsigned int,
+				      b67_chanspec_bw(wl->chanspec),
+				      READ_ONCE(sta->deflink.bandwidth));
 	unsigned int i;
+	u16 phy0;
 
-	for (i = 0; i < B67_AC_TX_RATES_MAX; i++)
-		if ((le16_to_cpu(h->rate[i].phy_ctl[0]) & B67_AC_TXP0_VHT) ==
-		    B67_AC_TXP0_VHT)
+	for (i = 0; i < B67_AC_TX_RATES_MAX; i++) {
+		phy0 = le16_to_cpu(h->rate[i].phy_ctl[0]);
+		if ((phy0 & B67_AC_TXP0_VHT) == B67_AC_TXP0_VHT &&
+		    FIELD_GET(B67_AC_TXP0_BW, phy0) == bw)
 			h->rate[i].phy_ctl[0] |= cpu_to_le16(B67_AC_TXP0_BFM);
+	}
 }
 
 /*
@@ -848,7 +858,7 @@ static void b67_ac_txh_fill(struct b67_ac_dma *d,
 		h->seq = hdr->seq_ctrl;
 	b67_ac_txh_rates(d->wl, h, sta, info, mpdu + FCS_LEN);
 	if (sta && READ_ONCE(((const struct b67_ac_sta *)sta->drv_priv)->bfm))
-		b67_ac_txh_bfm(h);
+		b67_ac_txh_bfm(d->wl, h, sta);
 	if (win)
 		b67_ac_txh_ampdu(h, sta, win);
 
