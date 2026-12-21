@@ -9,15 +9,16 @@
  *
  * Frames go through ac_dma.c, at the legacy, HT and VHT rates of the 5 GHz
  * band on 20, 40 and 80 MHz channels, to a station, an access point or a
- * monitor interface; on a radio of 2.4 GHz (its device ID, or ac_chanspec) at
- * its CCK, legacy and HT rates on 20 and 40 MHz channels. Not seen by any
- * capture: the core's wrapper bits, as b43's AC core reset sets them, and the
- * core's interrupt through the PCIe2 core of a chip whose own CPU takes it
- * otherwise.
+ * monitor interface; on a radio of 2.4 GHz (its device ID, its DT node's
+ * ieee80211-freq-limit, or ac_chanspec) at its CCK, legacy and HT rates on 20
+ * and 40 MHz channels. Not seen by any capture: the core's wrapper bits, as
+ * b43's AC core reset sets them, and the core's interrupt through the PCIe2
+ * core of a chip whose own CPU takes it otherwise.
  */
 
 #include <linux/etherdevice.h>
 #include <linux/interrupt.h>
+#include <linux/of.h>
 #include <linux/of_net.h>
 #include <linux/slab.h>
 #include <net/mac80211.h>
@@ -107,7 +108,7 @@ static struct ieee80211_rate b67_ac_rates_2g[] = {
 static ushort modparam_ac_chanspec[2];
 module_param_array_named(ac_chanspec, modparam_ac_chanspec, ushort, NULL,
 			 0444);
-MODULE_PARM_DESC(ac_chanspec, "BCM4366c0: the first chanspec of each bus, and with it its band: 0x1001 to 0x100b for 2.4 GHz (default from the board's device ID; 0xd024, 36/20, when it has both bands or is not known)");
+MODULE_PARM_DESC(ac_chanspec, "BCM4366c0: the first chanspec of each bus, and with it its band: 0x1001 to 0x100b for 2.4 GHz (default from the board's device ID and ieee80211-freq-limit; 0xd024, 36/20, when they leave both bands or are not known)");
 
 static bool modparam_ac_txbf = true;
 module_param_named(ac_txbf, modparam_ac_txbf, bool, 0444);
@@ -923,6 +924,41 @@ static u32 b67_ac_chan_flags(unsigned int chan)
 }
 
 /*
+ * Whether the 20 MHz channel of a chanspec is in the board's
+ * ieee80211-freq-limit, as wiphy_read_of_freq_limits() checks a channel.
+ * That function reads the node of the wiphy's device, the core, which has
+ * none on PCI: so the PCI device's node too, as b67_ac_of_addr().
+ */
+static bool b67_ac_chanspec_ok(struct bcmn_device *core, u16 chanspec)
+{
+	static const char prop[] = "ieee80211-freq-limit";
+	struct device_node *np = core->dev.of_node;
+	enum nl80211_band band;
+	u32 freq;
+	int i, n;
+
+	if (!of_property_present(np, prop))
+		np = core->bus->dev->of_node;
+	n = of_property_count_u32_elems(np, prop);
+	if (n <= 0)
+		return true;
+	band = b67_chanspec_2g(chanspec) ? NL80211_BAND_2GHZ :
+					   NL80211_BAND_5GHZ;
+	freq = MHZ_TO_KHZ(ieee80211_channel_to_frequency(chanspec & 0xff,
+							 band));
+	for (i = 0; i + 1 < n; i += 2) {
+		u32 start = 0, end = 0;
+
+		of_property_read_u32_index(np, prop, i, &start);
+		of_property_read_u32_index(np, prop, i + 1, &end);
+		if (freq - MHZ_TO_KHZ(10) >= start &&
+		    freq + MHZ_TO_KHZ(10) <= end)
+			return true;
+	}
+	return false;
+}
+
+/*
  * Channels 1 to 11 of 2.4 GHz, at 20 and 40 MHz: the PHY has rows of all.
  * cfg80211 sets the HT40 flags of 2.4 GHz.
  */
@@ -941,6 +977,8 @@ static int b67_ac_band_2g(struct b67_wl *wl)
 							NL80211_BAND_2GHZ);
 		ch[i].hw_value = 0x1000 | (i + 1);
 		ch[i].max_power = B67_AC_POWER_MAX_2G;
+		if (!b67_ac_chanspec_ok(wl->core, ch[i].hw_value))
+			ch[i].flags |= IEEE80211_CHAN_DISABLED;
 	}
 	band->band = NL80211_BAND_2GHZ;
 	band->channels = ch;
@@ -974,6 +1012,8 @@ static int b67_ac_band(struct b67_wl *wl)
 		ch[n].hw_value = cs;
 		ch[n].max_power = B67_AC_POWER_MAX;
 		ch[n].flags = b67_ac_chan_flags(cs & 0xff);
+		if (!b67_ac_chanspec_ok(wl->core, cs))
+			ch[n].flags |= IEEE80211_CHAN_DISABLED;
 		n++;
 	}
 	band->band = NL80211_BAND_5GHZ;
@@ -1013,6 +1053,27 @@ static u8 b67_ac_bands(struct bcmn_device *core)
 	return 0;
 }
 
+/* The first 20 MHz chanspec of a band in ieee80211-freq-limit, or 0 */
+static u16 b67_ac_first_chanspec(struct bcmn_device *core,
+				 enum nl80211_band band)
+{
+	unsigned int i;
+
+	if (band == NL80211_BAND_2GHZ) {
+		for (i = 1; i <= 11; i++)
+			if (b67_ac_chanspec_ok(core, 0x1000 | i))
+				return 0x1000 | i;
+		return 0;
+	}
+	for (i = 0; i < b67_phy_ac_n_chans; i++) {
+		u16 cs = b67_phy_ac_chans[i].chanspec;
+
+		if (b67_ac_20mhz(cs) && b67_ac_chanspec_ok(core, cs))
+			return cs;
+	}
+	return 0;
+}
+
 /* As b43_get_mac_address(): of the core's node or of its PCI device's */
 static int b67_ac_of_addr(struct bcmn_device *core, u8 *addr)
 {
@@ -1027,6 +1088,7 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 {
 	struct ieee80211_hw *hw;
 	struct b67_wl *wl;
+	u16 cs_2g, cs_5g;
 	u8 bands;
 	int err;
 
@@ -1037,18 +1099,26 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	wl->hw = hw;
 	wl->core = core;
 	wl->chip = chip;
-	bands = b67_ac_bands(core);
+	bands = b67_ac_bands(core) ?:
+		BIT(NL80211_BAND_2GHZ) | BIT(NL80211_BAND_5GHZ);
+	cs_2g = b67_ac_first_chanspec(core, NL80211_BAND_2GHZ);
+	cs_5g = b67_ac_first_chanspec(core, NL80211_BAND_5GHZ);
+	if (!cs_2g)
+		bands &= ~BIT(NL80211_BAND_2GHZ);
+	if (!cs_5g)
+		bands &= ~BIT(NL80211_BAND_5GHZ);
 	if (bands == BIT(NL80211_BAND_2GHZ))
-		wl->chanspec = 0x1001;
+		wl->chanspec = cs_2g;
 	else if (bands == BIT(NL80211_BAND_5GHZ))
-		wl->chanspec = 0xd024;
+		wl->chanspec = cs_5g;
 	else
 		wl->chanspec = chip->chanspec[0];
 	if (core->bus->num < ARRAY_SIZE(modparam_ac_chanspec) &&
 	    modparam_ac_chanspec[core->bus->num])
 		wl->chanspec = modparam_ac_chanspec[core->bus->num];
-	if (bands && !(bands & BIT(b67_chanspec_2g(wl->chanspec) ?
-				   NL80211_BAND_2GHZ : NL80211_BAND_5GHZ))) {
+	if (!(bands & BIT(b67_chanspec_2g(wl->chanspec) ?
+			  NL80211_BAND_2GHZ : NL80211_BAND_5GHZ)) ||
+	    !b67_ac_chanspec_ok(core, wl->chanspec)) {
 		dev_err(&core->dev, "chanspec 0x%04x: not in the board's bands\n",
 			wl->chanspec);
 		err = -EINVAL;
