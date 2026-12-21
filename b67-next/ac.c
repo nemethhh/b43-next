@@ -912,15 +912,29 @@ static void b67_ac_band_caps(struct b67_wl *wl,
 	vht->vht_mcs.tx_mcs_map = b67_ac_vht_map(ntx);
 }
 
-/* The wider channels: only those of 36 to 48, where they were tried */
+/* Whether the PHY has the rows of the 5 GHz chanspec @bw at centre @chan */
+static bool b67_ac_wide_known(unsigned int chan, unsigned int bw)
+{
+	return b67_phy_ac_chanspec_known(B67_CHANSPEC_BAND_5G |
+					 FIELD_PREP(B67_CHANSPEC_BW, bw) |
+					 chan);
+}
+
+/* The widths of 20 MHz channel @chan: those that the PHY has rows of */
 static u32 b67_ac_chan_flags(unsigned int chan)
 {
-	if (chan > 48)
-		return IEEE80211_CHAN_NO_HT40 | IEEE80211_CHAN_NO_80MHZ |
-		       IEEE80211_CHAN_NO_160MHZ;
-	return (chan == 36 || chan == 44 ? IEEE80211_CHAN_NO_HT40MINUS :
-					   IEEE80211_CHAN_NO_HT40PLUS) |
-	       IEEE80211_CHAN_NO_160MHZ;
+	u32 flags = IEEE80211_CHAN_NO_160MHZ;
+
+	if (!b67_ac_wide_known(chan - 2, B67_CHANSPEC_BW_40))
+		flags |= IEEE80211_CHAN_NO_HT40MINUS;
+	if (!b67_ac_wide_known(chan + 2, B67_CHANSPEC_BW_40))
+		flags |= IEEE80211_CHAN_NO_HT40PLUS;
+	if (!b67_ac_wide_known(chan - 6, B67_CHANSPEC_BW_80) &&
+	    !b67_ac_wide_known(chan - 2, B67_CHANSPEC_BW_80) &&
+	    !b67_ac_wide_known(chan + 2, B67_CHANSPEC_BW_80) &&
+	    !b67_ac_wide_known(chan + 6, B67_CHANSPEC_BW_80))
+		flags |= IEEE80211_CHAN_NO_80MHZ;
+	return flags;
 }
 
 /*
