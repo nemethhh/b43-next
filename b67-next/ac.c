@@ -9,11 +9,11 @@
  *
  * Frames go through ac_dma.c, at the legacy, HT and VHT rates of the 5 GHz
  * band on 20, 40 and 80 MHz channels, to a station, an access point or a
- * monitor interface; on a radio of 2.4 GHz (its device ID, or ac_chanspec) at
- * its CCK, legacy and HT rates on 20 and 40 MHz channels. Not seen by any
- * capture: the core's wrapper bits, as b43's AC core reset sets them, and the
- * core's interrupt through the PCIe2 core of a chip whose own CPU takes it
- * otherwise.
+ * monitor interface; on a radio of 2.4 GHz (its device ID, its DT node's
+ * ieee80211-freq-limit, or ac_chanspec) at its CCK, legacy and HT rates on 20
+ * and 40 MHz channels. Not seen by any capture: the core's wrapper bits, as
+ * b43's AC core reset sets them, and the core's interrupt through the PCIe2
+ * core of a chip whose own CPU takes it otherwise.
  */
 
 #include <linux/etherdevice.h>
@@ -71,7 +71,8 @@ struct b67_ac_dev {
 	unsigned int ticks;
 	unsigned int txerr_ticks;
 	u32 temp[4];		/* b67_phy_ac_tempsense()'s, the last */
-	struct ieee80211_supported_band band;
+	struct ieee80211_supported_band band_2g;
+	struct ieee80211_supported_band band_5g;
 	struct ieee80211_vif *vif;	/* The station's or the AP's */
 	struct ieee80211_vif *ap;	/* With its beacon on */
 	struct wiphy_delayed_work beacon;
@@ -107,7 +108,7 @@ static struct ieee80211_rate b67_ac_rates_2g[] = {
 static ushort modparam_ac_chanspec[2];
 module_param_array_named(ac_chanspec, modparam_ac_chanspec, ushort, NULL,
 			 0444);
-MODULE_PARM_DESC(ac_chanspec, "BCM4366c0: the first chanspec of each bus, and with it its band: 0x1001 to 0x100b for 2.4 GHz (default from the board's device ID; 0xd024, 36/20, when it has both bands or is not known)");
+MODULE_PARM_DESC(ac_chanspec, "BCM4366c0: the first chanspec of each bus, and with it its band: 0x1001 to 0x100b for 2.4 GHz (default: the first channel of the band that the board's device ID and ieee80211-freq-limit leave; 0xd024, 36/20, when they leave both)");
 
 static bool modparam_ac_txbf = true;
 module_param_named(ac_txbf, modparam_ac_txbf, bool, 0444);
@@ -928,7 +929,7 @@ static u32 b67_ac_chan_flags(unsigned int chan)
  */
 static int b67_ac_band_2g(struct b67_wl *wl)
 {
-	struct ieee80211_supported_band *band = &wl->ac_dev->band;
+	struct ieee80211_supported_band *band = &wl->ac_dev->band_2g;
 	struct ieee80211_channel *ch;
 	unsigned int i;
 
@@ -955,7 +956,7 @@ static int b67_ac_band_2g(struct b67_wl *wl)
 /* The 20 MHz channels of b67_phy_ac_chans[] */
 static int b67_ac_band(struct b67_wl *wl)
 {
-	struct ieee80211_supported_band *band = &wl->ac_dev->band;
+	struct ieee80211_supported_band *band = &wl->ac_dev->band_5g;
 	struct ieee80211_channel *ch;
 	unsigned int i, n = 0;
 
@@ -1013,6 +1014,89 @@ static u8 b67_ac_bands(struct bcmn_device *core)
 	return 0;
 }
 
+/* The first channel of a band that is not disabled, or NULL */
+static struct ieee80211_channel *
+b67_ac_first_chan(const struct ieee80211_supported_band *band)
+{
+	unsigned int i;
+
+	for (i = 0; band && i < band->n_channels; i++)
+		if (!(band->channels[i].flags & IEEE80211_CHAN_DISABLED))
+			return &band->channels[i];
+	return NULL;
+}
+
+/* The channel of a chanspec in its band, or NULL */
+static struct ieee80211_channel *
+b67_ac_chan(const struct ieee80211_supported_band *band, u16 chanspec)
+{
+	unsigned int i;
+
+	for (i = 0; band && i < band->n_channels; i++)
+		if (band->channels[i].hw_value == chanspec)
+			return &band->channels[i];
+	return NULL;
+}
+
+static void b67_ac_drop_band(struct b67_wl *wl, enum nl80211_band band)
+{
+	struct wiphy *wiphy = wl->hw->wiphy;
+
+	if (!wiphy->bands[band])
+		return;
+	devm_kfree(&wl->core->dev, wiphy->bands[band]->channels);
+	wiphy->bands[band] = NULL;
+}
+
+/*
+ * The first chanspec: the first channel that the devid's bands and
+ * ieee80211-freq-limit leave, or ac_chanspec. b67 has one band per radio,
+ * so the other band is dropped.
+ */
+static int b67_ac_pick_band(struct b67_wl *wl)
+{
+	struct wiphy *wiphy = wl->hw->wiphy;
+	struct bcmn_device *core = wl->core;
+	struct ieee80211_channel *ch;
+	enum nl80211_band band;
+
+	if (!b67_ac_first_chan(wiphy->bands[NL80211_BAND_2GHZ]))
+		b67_ac_drop_band(wl, NL80211_BAND_2GHZ);
+	if (!b67_ac_first_chan(wiphy->bands[NL80211_BAND_5GHZ]))
+		b67_ac_drop_band(wl, NL80211_BAND_5GHZ);
+	/* Of both bands, the chip's default one */
+	if (wiphy->bands[NL80211_BAND_2GHZ] &&
+	    (!wiphy->bands[NL80211_BAND_5GHZ] ||
+	     b67_chanspec_2g(wl->chip->chanspec[0])))
+		band = NL80211_BAND_2GHZ;
+	else
+		band = NL80211_BAND_5GHZ;
+	ch = b67_ac_first_chan(wiphy->bands[band]);
+	if (ch)
+		wl->chanspec = ch->hw_value;
+	if (core->bus->num < ARRAY_SIZE(modparam_ac_chanspec) &&
+	    modparam_ac_chanspec[core->bus->num])
+		wl->chanspec = modparam_ac_chanspec[core->bus->num];
+	band = b67_chanspec_2g(wl->chanspec) ? NL80211_BAND_2GHZ :
+					       NL80211_BAND_5GHZ;
+	ch = b67_ac_chan(wiphy->bands[band], wl->chanspec);
+	if (!wiphy->bands[band] ||
+	    (ch && ch->flags & IEEE80211_CHAN_DISABLED)) {
+		dev_err(&core->dev, "chanspec 0x%04x: not in the board's bands\n",
+			wl->chanspec);
+		return -EINVAL;
+	}
+	if (!b67_ac_20mhz(wl->chanspec) ||
+	    !b67_phy_ac_chanspec_known(wl->chanspec)) {
+		dev_err(&core->dev, "chanspec 0x%04x: not one with init data\n",
+			wl->chanspec);
+		return -EINVAL;
+	}
+	b67_ac_drop_band(wl, band == NL80211_BAND_2GHZ ? NL80211_BAND_5GHZ :
+							 NL80211_BAND_2GHZ);
+	return 0;
+}
+
 /* As b43_get_mac_address(): of the core's node or of its PCI device's */
 static int b67_ac_of_addr(struct bcmn_device *core, u8 *addr)
 {
@@ -1037,30 +1121,8 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	wl->hw = hw;
 	wl->core = core;
 	wl->chip = chip;
-	bands = b67_ac_bands(core);
-	if (bands == BIT(NL80211_BAND_2GHZ))
-		wl->chanspec = 0x1001;
-	else if (bands == BIT(NL80211_BAND_5GHZ))
-		wl->chanspec = 0xd024;
-	else
-		wl->chanspec = chip->chanspec[0];
-	if (core->bus->num < ARRAY_SIZE(modparam_ac_chanspec) &&
-	    modparam_ac_chanspec[core->bus->num])
-		wl->chanspec = modparam_ac_chanspec[core->bus->num];
-	if (bands && !(bands & BIT(b67_chanspec_2g(wl->chanspec) ?
-				   NL80211_BAND_2GHZ : NL80211_BAND_5GHZ))) {
-		dev_err(&core->dev, "chanspec 0x%04x: not in the board's bands\n",
-			wl->chanspec);
-		err = -EINVAL;
-		goto err_free;
-	}
-	if (!b67_ac_20mhz(wl->chanspec) ||
-	    !b67_phy_ac_chanspec_known(wl->chanspec)) {
-		dev_err(&core->dev, "chanspec 0x%04x: not one with init data\n",
-			wl->chanspec);
-		err = -EINVAL;
-		goto err_free;
-	}
+	bands = b67_ac_bands(core) ?:
+		BIT(NL80211_BAND_2GHZ) | BIT(NL80211_BAND_5GHZ);
 	wl->ac_dev = devm_kzalloc(&core->dev, sizeof(*wl->ac_dev), GFP_KERNEL);
 	if (!wl->ac_dev) {
 		err = -ENOMEM;
@@ -1093,10 +1155,19 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 			 wl->chip->vasip_prog, wl->chip->vasip_data);
 	else
 		dev_info(&core->dev, "no valid VASIP files: no beamforming\n");
-	if (b67_chanspec_2g(wl->chanspec))
+	if (bands & BIT(NL80211_BAND_2GHZ)) {
 		err = b67_ac_band_2g(wl);
-	else
+		if (err)
+			goto err_fw;
+	}
+	if (bands & BIT(NL80211_BAND_5GHZ)) {
 		err = b67_ac_band(wl);
+		if (err)
+			goto err_fw;
+	}
+	SET_IEEE80211_DEV(hw, &core->dev);
+	wiphy_read_of_freq_limits(hw->wiphy);
+	err = b67_ac_pick_band(wl);
 	if (err)
 		goto err_fw;
 
@@ -1118,7 +1189,6 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	hw->max_tx_fragments = 8;
 	wiphy_ext_feature_set(hw->wiphy,
 			      NL80211_EXT_FEATURE_CAN_REPLACE_PTK0);
-	SET_IEEE80211_DEV(hw, &core->dev);
 	SET_IEEE80211_PERM_ADDR(hw, wl->addr);
 	bcmn_set_drvdata(core, hw);
 	err = ieee80211_register_hw(hw);
