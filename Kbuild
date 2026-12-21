@@ -93,6 +93,10 @@ ifneq ($(filter ax,$(b43n-phys-built)),)
 bcmn-opts += HOST_SOC_BCA
 endif
 endif
+# The ChipCommon GPIOs of a PCI card as a gpiochip, for gpio-hog nodes in the DT
+ifneq ($(CONFIG_GPIOLIB),)
+bcmn-opts += DRIVER_GPIO
+endif
 ifneq ($(CONFIG_MAC80211_LEDS),)
 ifneq ($(CONFIG_LEDS_CLASS),)
 b43n-opts += LEDS
@@ -163,6 +167,7 @@ b43-next-y += $(addprefix bcma-next/, \
 	driver_chipcommon.o driver_chipcommon_pmu.o driver_chipcommon_b.o)
 b43-next-$(CONFIG_BCMN_DRIVER_PCI) += bcma-next/driver_pci.o bcma-next/driver_pcie2.o
 b43-next-$(CONFIG_BCMN_HOST_PCI) += bcma-next/host_pci.o
+b43-next-$(CONFIG_BCMN_DRIVER_GPIO) += bcma-next/driver_gpio.o
 b43-next-$(CONFIG_BCMN_HOST_SOC_BCM6362) += bcma-next/host_soc_bcm6362.o
 b43-next-$(CONFIG_BCMN_HOST_SOC_BCA) += bcma-next/host_soc_bca.o
 endif

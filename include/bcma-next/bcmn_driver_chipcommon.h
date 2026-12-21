@@ -640,6 +640,7 @@ struct bcmn_drv_cc {
 	spinlock_t gpio_lock;
 #ifdef CONFIG_BCMN_DRIVER_GPIO
 	struct gpio_chip gpio;
+	bool gpio_added;
 #endif
 };
 

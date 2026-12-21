@@ -51,10 +51,11 @@ it. So `B43_NEXT_PHYS=ac` or `lp` builds one bus, `lcn40,n` or `ht,n` both.
 
 The kernel must be 6.18 or later and have PCI, mac80211 and the CORDIC
 library; MMC adds the SDIO host, MAC80211_LEDS with LEDS_CLASS the LEDs,
-HW_RANDOM the RNG, BMIPS_GENERIC with OF the host of the BCM6362's integrated
-WLAN, OF with `ax` the host of the BCA SoCs' integrated WLAN, and
-BCM47XX_NVRAM, on the Broadcom routers, the board data of boards
-without a SROM. `B43_NEXT_DEBUG=y` builds debugfs and the debug
+HW_RANDOM the RNG, GPIOLIB the GPIO controller of a PCI card's chip
+([`docs/chip-gpios.md`](docs/chip-gpios.md)), BMIPS_GENERIC with OF the
+host of the BCM6362's integrated WLAN, OF with `ax` the host of the BCA
+SoCs' integrated WLAN, and BCM47XX_NVRAM, on the Broadcom routers, the
+board data of boards without a SROM. `B43_NEXT_DEBUG=y` builds debugfs and the debug
 messages, and `B43_NEXT_CALSTAT=y` on top of it the calibration statistics:
 `echo 1 > /sys/kernel/debug/b43_next/phy0/cal/enable` starts them, then
 `cal/<calibration>/<entry>` holds what each calibration sampled, evaluated,
