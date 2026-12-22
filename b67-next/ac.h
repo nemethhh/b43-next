@@ -2,6 +2,8 @@
 #ifndef B67_AC_H_
 #define B67_AC_H_
 
+#include <linux/types.h>
+
 struct b67_chip;
 struct b67_wl;
 struct bcmn_device;
@@ -10,5 +12,6 @@ struct bcmn_device;
 int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip);
 void b67_ac_remove(struct bcmn_device *core);
 void b67_ac_ps_kick(struct b67_wl *wl);
+void b67_ac_tx_pull(struct b67_wl *wl, u8 ac);
 
 #endif /* B67_AC_H_ */

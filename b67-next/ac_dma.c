@@ -107,6 +107,8 @@
 #define B67_AC_TXS_MPDUS	GENMASK(14, 8)
 #define B67_AC_TXS_ACKED	0x00008000
 #define B67_AC_TXS_SSN		GENMASK(11, 0)	/* Of word 1 */
+/* Of word 7: us at the FIFO's head, with all tries and the channel access */
+#define B67_AC_TXS_TIME		GENMASK(15, 0)
 
 /* MAC control, low and high */
 #define B67_AC_TXC_AMPDU	0x0040	/* An MPDU of a block ack session */
@@ -1326,8 +1328,8 @@ static void b67_ac_tx_done(struct b67_ac_dma *d, unsigned int fifo,
 			   unsigned int slot, unsigned int n, const u32 *w)
 {
 	struct b67_ac_txq *q = &d->txq[fifo];
-	struct ieee80211_sta *sta = NULL;
 	struct ieee80211_tx_info *info;
+	struct ieee80211_sta *sta;
 	struct sk_buff_head done;
 	struct sk_buff *skb;
 	bool wake, ampdu, asleep = false;
@@ -1359,9 +1361,14 @@ static void b67_ac_tx_done(struct b67_ac_dma *d, unsigned int fifo,
 	info = IEEE80211_SKB_CB(skb);
 	ampdu = info->flags & IEEE80211_TX_CTL_AMPDU;
 	rcu_read_lock();
+	sta = ieee80211_find_sta(info->control.vif,
+				 ((struct ieee80211_hdr *)skb->data)->addr1);
+	if (sta)
+		ieee80211_sta_register_airtime(sta,
+					       skb->priority & IEEE80211_QOS_CTL_TID_MASK,
+					       FIELD_GET(B67_AC_TXS_TIME, w[7]),
+					       0);
 	if (ampdu) {
-		sta = ieee80211_find_sta(info->control.vif,
-					 ((struct ieee80211_hdr *)skb->data)->addr1);
 		if (sta) {
 			asleep = READ_ONCE(((struct b67_ac_sta *)
 					    sta->drv_priv)->asleep);
@@ -1384,9 +1391,11 @@ static void b67_ac_tx_done(struct b67_ac_dma *d, unsigned int fifo,
 	spin_lock_bh(&d->lock);
 	wake &= b67_ac_txq_len(q) < B67_AC_TX_INFLIGHT;
 	spin_unlock_bh(&d->lock);
-	if (wake)
+	if (wake) {
 		ieee80211_wake_queue(d->wl->hw,
 				     B67_AC_TX_FIFOS - 1 - fifo);
+		b67_ac_tx_pull(d->wl, B67_AC_TX_FIFOS - 1 - fifo);
+	}
 }
 
 /*

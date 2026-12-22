@@ -78,6 +78,7 @@ struct b67_ac_dev {
 	struct ieee80211_vif *vif;	/* The station's or the AP's */
 	struct ieee80211_vif *ap;	/* With its beacon on */
 	struct wiphy_delayed_work beacon;
+	spinlock_t pull_lock;		/* A round over mac80211's TX queues */
 	struct sk_buff_head group;	/* For after a DTIM beacon */
 	struct wiphy_work group_work;
 	u32 filter;		/* MACCTL's filter bits */
@@ -615,6 +616,39 @@ static void b67_ac_op_tx(struct ieee80211_hw *hw,
 		ieee80211_free_txskb(hw, skb);
 }
 
+/*
+ * As ieee80211_handle_wake_tx_queue(), but also called after a TX status. With
+ * airtime fairness a round on a full FIFO ends at its first TX queue, and
+ * ieee80211_wake_queue() wakes only that one: if its station has left, the
+ * others would wait for their next frame.
+ */
+void b67_ac_tx_pull(struct b67_wl *wl, u8 ac)
+{
+	struct ieee80211_tx_control control = {};
+	struct b67_ac_dev *m = wl->ac_dev;
+	struct ieee80211_txq *txq;
+	struct sk_buff *skb;
+
+	spin_lock_bh(&m->pull_lock);
+	rcu_read_lock();
+	ieee80211_txq_schedule_start(wl->hw, ac);
+	while ((txq = ieee80211_next_txq(wl->hw, ac))) {
+		control.sta = txq->sta;
+		while ((skb = ieee80211_tx_dequeue(wl->hw, txq)))
+			b67_ac_op_tx(wl->hw, &control, skb);
+		ieee80211_return_txq(wl->hw, txq, false);
+	}
+	ieee80211_txq_schedule_end(wl->hw, ac);
+	rcu_read_unlock();
+	spin_unlock_bh(&m->pull_lock);
+}
+
+static void b67_ac_op_wake_tx_queue(struct ieee80211_hw *hw,
+				    struct ieee80211_txq *txq)
+{
+	b67_ac_tx_pull(hw->priv, txq->ac);
+}
+
 static int b67_ac_op_start(struct ieee80211_hw *hw)
 {
 	struct b67_wl *wl = hw->priv;
@@ -954,7 +988,7 @@ static const struct ieee80211_ops b67_ac_ops = {
 	.change_chanctx		= ieee80211_emulate_change_chanctx,
 	.switch_vif_chanctx	= ieee80211_emulate_switch_vif_chanctx,
 	.tx			= b67_ac_op_tx,
-	.wake_tx_queue		= ieee80211_handle_wake_tx_queue,
+	.wake_tx_queue		= b67_ac_op_wake_tx_queue,
 	.start			= b67_ac_op_start,
 	.stop			= b67_ac_op_stop,
 	.add_interface		= b67_ac_op_add_interface,
@@ -1278,6 +1312,7 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	}
 	wiphy_delayed_work_init(&wl->ac_dev->watchdog, b67_ac_watchdog);
 	wiphy_delayed_work_init(&wl->ac_dev->beacon, b67_ac_beacon_work);
+	spin_lock_init(&wl->ac_dev->pull_lock);
 	skb_queue_head_init(&wl->ac_dev->group);
 	wiphy_work_init(&wl->ac_dev->group_work, b67_ac_group_work);
 	wiphy_work_init(&wl->ac_dev->ps_work, b67_ac_ps_work);
@@ -1333,6 +1368,8 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	hw->max_tx_fragments = 8;
 	wiphy_ext_feature_set(hw->wiphy,
 			      NL80211_EXT_FEATURE_CAN_REPLACE_PTK0);
+	/* The TX status has the airtime */
+	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_AIRTIME_FAIRNESS);
 	SET_IEEE80211_PERM_ADDR(hw, wl->addr);
 	bcmn_set_drvdata(core, hw);
 	err = ieee80211_register_hw(hw);
