@@ -1213,14 +1213,19 @@ static void b67_ac_tx_ampdu_retry(struct b67_ac_dma *d,
 				  struct ieee80211_sta *sta, unsigned int fifo,
 				  struct sk_buff_head *done, const u32 *w)
 {
+	const struct b67_ac_sta *s = (void *)sta->drv_priv;
+	const struct ieee80211_key_conf *key;
 	struct ieee80211_hdr *hdr;
 	struct sk_buff *skb, *tmp;
 
 	spin_lock_bh(&d->lock);
 	skb_queue_walk_safe(done, skb, tmp) {
 		hdr = (void *)skb->data;
+		/* Not with a key that mac80211 has replaced: it may be freed */
+		key = IEEE80211_SKB_CB(skb)->control.hw_key;
 		if (b67_ac_txs_mpdu_acked(w, skb) ||
-		    ieee80211_has_retry(hdr->frame_control))
+		    ieee80211_has_retry(hdr->frame_control) ||
+		    (key && key != READ_ONCE(s->ptk)))
 			continue;
 		hdr->frame_control |= cpu_to_le16(IEEE80211_FCTL_RETRY);
 		if (!__b67_ac_dma_tx(d, sta, skb, fifo))
