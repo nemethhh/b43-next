@@ -129,6 +129,8 @@ enum {
 
 /* SHM Routing of the 802.11ax cores (rev >= 128) */
 #define B67_SHM_PMQ_STA			7	/* A station address per PMQ power-save event */
+/* In the upper half of word 1 of an entry of B67_SHM_PMQ_STA */
+#define B67_PMQ_STA_ON			0x0002
 #define B67_SHM_UCODE_X			8	/* Microcode memory of the second PSM */
 #define B67_SHM_SHARED_X		9	/* Shared memory of the second PSM */
 /* SHM Routing modifiers */

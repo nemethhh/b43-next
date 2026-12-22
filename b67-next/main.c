@@ -359,8 +359,6 @@ void b67_update_basic_rates(struct b67_wl *wl,
 #define B67_PMQ_MAX			64
 /* Times that a station's suppressed frames are posted again in a wake */
 #define B67_AGAIN_MAX			8
-/* In the upper half of word 1 of an entry of B67_SHM_PMQ_STA */
-#define B67_PMQ_STA_ON			0x0002
 
 bool b67_modparam_ax_hwcrypt = true;
 module_param_named(ax_hwcrypt, b67_modparam_ax_hwcrypt, bool, 0644);

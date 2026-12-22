@@ -20,6 +20,7 @@
 #include <linux/interrupt.h>
 #include <linux/of_net.h>
 #include <linux/slab.h>
+#include <linux/unaligned.h>
 #include <net/mac80211.h>
 
 #include "ac.h"
@@ -85,6 +86,8 @@ struct b67_ac_dev {
 	bool irq_on;
 	bool cal_due;		/* No calibration since the PHY's init */
 	struct ieee80211_sta *bfee;	/* In slot 0 */
+	struct ieee80211_sta *ps_sta;	/* In object select 7 */
+	struct wiphy_work ps_work;
 	bool up;
 };
 
@@ -354,6 +357,74 @@ fail:
 	return err;
 }
 
+/*
+ * Object select 7 names the station whose frames the microcode gives back
+ * suppressed (reason 1) instead of sending them, as the chip's firmware uses
+ * it (trace I): one station at a time, from its sleep until its frames are
+ * back. Word 0 has the address's first four bytes, word 1 the last two and
+ * B67_PMQ_STA_ON; both 0 to end it.
+ */
+static void b67_ac_ps_name(struct b67_wl *wl, struct ieee80211_sta *sta)
+{
+	u32 lo = 0, hi = 0;
+
+	if (sta) {
+		lo = get_unaligned_le32(&sta->addr[0]);
+		hi = get_unaligned_le16(&sta->addr[4]) | B67_PMQ_STA_ON << 16;
+	}
+	b67_shm_write32(wl, B67_SHM_PMQ_STA, 0, lo);
+	b67_shm_write32(wl, B67_SHM_PMQ_STA, 1, hi);
+	wl->ac_dev->ps_sta = sta;
+}
+
+/* A station that sleeps with frames in the FIFOs, for select 7 */
+static void b67_ac_ps_find(void *data, struct ieee80211_sta *sta)
+{
+	struct b67_ac_sta *s = (void *)sta->drv_priv;
+	struct b67_wl *wl = data;
+	struct b67_ac_dev *m = wl->ac_dev;
+
+	if (!m->ps_sta && READ_ONCE(s->asleep) &&
+	    b67_ac_dma_sta_queued(m->dma, sta))
+		b67_ac_ps_name(wl, sta);
+}
+
+/*
+ * In the wiphy work, as every other write to the shared memory's registers:
+ * select 7 ends when its station is awake or has no frame left in the FIFOs,
+ * then names the next one that needs it
+ */
+static void b67_ac_ps_work(struct wiphy *wiphy, struct wiphy_work *work)
+{
+	struct b67_ac_dev *m = container_of(work, struct b67_ac_dev, ps_work);
+	struct ieee80211_hw *hw = wiphy_to_ieee80211_hw(wiphy);
+	struct b67_wl *wl = hw->priv;
+	struct ieee80211_sta *sta = m->ps_sta;
+
+	if (!m->up)
+		return;
+	if (sta && (!READ_ONCE(((struct b67_ac_sta *)sta->drv_priv)->asleep) ||
+		    !b67_ac_dma_sta_queued(m->dma, sta)))
+		b67_ac_ps_name(wl, NULL);
+	if (!m->ps_sta)
+		ieee80211_iterate_stations_mtx(hw, b67_ac_ps_find, wl);
+}
+
+/* In any context */
+void b67_ac_ps_kick(struct b67_wl *wl)
+{
+	wiphy_work_queue(wl->hw->wiphy, &wl->ac_dev->ps_work);
+}
+
+/* After a down the frames are gone with the rings: these too */
+static void b67_ac_ps_purge(void *data, struct ieee80211_sta *sta)
+{
+	struct b67_wl *wl = data;
+
+	ieee80211_purge_tx_queue(wl->hw,
+				 &((struct b67_ac_sta *)sta->drv_priv)->held);
+}
+
 static void b67_ac_down(struct b67_wl *wl)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
@@ -363,6 +434,7 @@ static void b67_ac_down(struct b67_wl *wl)
 	m->up = false;
 	wiphy_delayed_work_cancel(wl->hw->wiphy, &m->watchdog);
 	wiphy_delayed_work_cancel(wl->hw->wiphy, &m->beacon);
+	wiphy_work_cancel(wl->hw->wiphy, &m->ps_work);
 	b67_ac_irq_off(wl);
 	wiphy_work_cancel(wl->hw->wiphy, &m->group_work);
 	ieee80211_purge_tx_queue(wl->hw, &m->group);
@@ -374,6 +446,8 @@ static void b67_ac_down(struct b67_wl *wl)
 	if (m->bfee)
 		WRITE_ONCE(((struct b67_ac_sta *)m->bfee->drv_priv)->bfm, false);
 	m->bfee = NULL;
+	m->ps_sta = NULL;
+	ieee80211_iterate_stations_mtx(wl->hw, b67_ac_ps_purge, wl);
 	/* The reset clears the key table; a restart sets mac80211's keys again */
 	bitmap_zero(wl->rx_keys, B67_RX_KEYS);
 }
@@ -747,11 +821,43 @@ static int b67_ac_op_sta_state(struct ieee80211_hw *hw,
 			       enum ieee80211_sta_state old_state,
 			       enum ieee80211_sta_state new_state)
 {
+	struct b67_wl *wl = hw->priv;
+	struct b67_ac_sta *s = (void *)sta->drv_priv;
+
+	if (old_state == IEEE80211_STA_NOTEXIST) {
+		skb_queue_head_init(&s->held);
+	} else if (new_state == IEEE80211_STA_NOTEXIST) {
+		if (wl->ac_dev->ps_sta == sta)
+			b67_ac_ps_name(wl, NULL);
+		ieee80211_purge_tx_queue(hw, &s->held);
+	}
 	if (new_state == IEEE80211_STA_AUTHORIZED)
 		b67_ac_txbf_link(hw->priv, vif, sta);
 	else if (old_state == IEEE80211_STA_AUTHORIZED)
 		b67_ac_txbf_unlink(hw->priv, sta);
 	return 0;
+}
+
+/*
+ * mac80211 has the power save from the frames' PM bit, and holds its own
+ * frames for a station that sleeps. Those in the FIFOs come back suppressed
+ * once select 7 names it, and wait in b67_ac_sta.held. At its wake-up they go
+ * before mac80211's, which it sends after this call.
+ */
+static void b67_ac_op_sta_notify(struct ieee80211_hw *hw,
+				 struct ieee80211_vif *vif,
+				 enum sta_notify_cmd cmd,
+				 struct ieee80211_sta *sta)
+{
+	struct b67_wl *wl = hw->priv;
+	struct b67_ac_sta *s = (void *)sta->drv_priv;
+
+	WRITE_ONCE(s->asleep, cmd == STA_NOTIFY_SLEEP);
+	if (!wl->ac_dev->up)
+		return;
+	if (cmd == STA_NOTIFY_AWAKE)
+		b67_ac_dma_awake(wl->ac_dev->dma, sta);
+	b67_ac_ps_kick(wl);
 }
 
 /* In any context. The TIM of the next beacon */
@@ -770,12 +876,27 @@ static int b67_ac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 			     struct ieee80211_key_conf *key)
 {
 	struct b67_wl *wl = hw->priv;
+	struct b67_ac_sta *s = sta ? (void *)sta->drv_priv : NULL;
+	bool ptk = s && key->flags & IEEE80211_KEY_FLAG_PAIRWISE;
+	int err;
 
-	if (cmd == SET_KEY)
-		return wl->ac_dev->up ? b67_ac_key_set(wl, vif, sta, key) :
-					-EOPNOTSUPP;
+	if (cmd == SET_KEY) {
+		err = wl->ac_dev->up ? b67_ac_key_set(wl, vif, sta, key) :
+				       -EOPNOTSUPP;
+		if (!err && ptk)
+			WRITE_ONCE(s->ptk, key);
+		return err;
+	}
 	if (wl->ac_dev->up)
 		b67_ac_key_clear(wl, key);
+	/*
+	 * mac80211 frees the key after this call, and held frames point to it.
+	 * They go now. b67_ac_dma_awake() drops those that come back later.
+	 */
+	if (ptk) {
+		WRITE_ONCE(s->ptk, NULL);
+		ieee80211_purge_tx_queue(hw, &s->held);
+	}
 	return 0;
 }
 
@@ -845,6 +966,7 @@ static const struct ieee80211_ops b67_ac_ops = {
 	.set_key		= b67_ac_op_set_key,
 	.ampdu_action		= b67_ac_op_ampdu_action,
 	.sta_state		= b67_ac_op_sta_state,
+	.sta_notify		= b67_ac_op_sta_notify,
 };
 
 /* A VHT MCS map of MCS 0 to 9 for streams 1 to @nss, and none above */
@@ -1151,6 +1273,7 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	wiphy_delayed_work_init(&wl->ac_dev->beacon, b67_ac_beacon_work);
 	skb_queue_head_init(&wl->ac_dev->group);
 	wiphy_work_init(&wl->ac_dev->group_work, b67_ac_group_work);
+	wiphy_work_init(&wl->ac_dev->ps_work, b67_ac_ps_work);
 	mutex_init(&wl->ac_dev->service);
 	err = b67_ac_of_addr(core, wl->addr);
 	if (err == -EPROBE_DEFER)

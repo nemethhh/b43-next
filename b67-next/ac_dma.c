@@ -26,6 +26,7 @@
 #include <linux/unaligned.h>
 #include <net/mac80211.h>
 
+#include "ac.h"
 #include "ac_dma.h"
 #include "b67.h"
 #include "dma.h"
@@ -1112,6 +1113,30 @@ bool b67_ac_dma_group_empty(struct b67_ac_dma *d)
 	return empty;
 }
 
+/* Whether a frame to @sta is in a FIFO of the access categories */
+bool b67_ac_dma_sta_queued(struct b67_ac_dma *d, struct ieee80211_sta *sta)
+{
+	const unsigned int txh = B67_AC_TOE_LEN + B67_AC_TXH_LEN;
+	const struct ieee80211_hdr *hdr;
+	const struct b67_ac_txq *q;
+	unsigned int fifo, slot;
+	bool queued = false;
+
+	spin_lock_bh(&d->lock);
+	for (fifo = 0; fifo < B67_AC_TX_FIFOS && !queued; fifo++) {
+		q = &d->txq[fifo];
+		for (slot = q->tail; slot != q->head && !queued;
+		     slot = (slot + 1) % B67_AC_DESCS) {
+			if (!q->skb[slot])
+				continue;
+			hdr = (const void *)(q->skb[slot]->data + txh);
+			queued = ether_addr_equal(hdr->addr1, sta->addr);
+		}
+	}
+	spin_unlock_bh(&d->lock);
+	return queued;
+}
+
 static unsigned int b67_ac_txs_tries(const u32 *w, unsigned int rate)
 {
 	return w[2 + rate / 2] >> 16 * (rate % 2) & 0xff;
@@ -1205,6 +1230,57 @@ static void b67_ac_tx_ampdu_retry(struct b67_ac_dma *d,
 }
 
 /*
+ * The MPDUs of an A-MPDU's status that @sta did not get while it sleeps:
+ * those that the microcode suppressed (object select 7, ac.c) and those that
+ * it sent without an answer. They wait in the station's queue for its wake-up,
+ * as the chip's firmware keeps them (trace I): no retry, no block ack request.
+ * Not one that answers a PS-Poll: mac80211 waits for its status.
+ */
+static void b67_ac_tx_hold(struct ieee80211_sta *sta,
+			   struct sk_buff_head *done, const u32 *w)
+{
+	struct b67_ac_sta *s = (void *)sta->drv_priv;
+	struct sk_buff *skb, *tmp;
+
+	skb_queue_walk_safe(done, skb, tmp) {
+		if (b67_ac_txs_mpdu_acked(w, skb) ||
+		    IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_CTL_NO_PS_BUFFER)
+			continue;
+		__skb_unlink(skb, done);
+		skb_queue_tail(&s->held, skb);
+	}
+}
+
+/*
+ * At @sta's wake-up, before mac80211's frames: the held MPDUs again, in their
+ * order and with their sequence numbers, as the chip's firmware posts them
+ */
+void b67_ac_dma_awake(struct b67_ac_dma *d, struct ieee80211_sta *sta)
+{
+	struct b67_ac_sta *s = (void *)sta->drv_priv;
+	const struct ieee80211_key_conf *key;
+	struct sk_buff_head drop;
+	struct sk_buff *skb;
+	unsigned int fifo;
+
+	__skb_queue_head_init(&drop);
+	spin_lock_bh(&d->lock);
+	while ((skb = skb_dequeue(&s->held))) {
+		fifo = b67_ac_fifo(skb);
+		/* Not with a key that mac80211 has replaced: it may be freed */
+		key = IEEE80211_SKB_CB(skb)->control.hw_key;
+		if ((key && key != READ_ONCE(s->ptk)) ||
+		    __b67_ac_dma_tx(d, sta, skb, fifo))
+			__skb_queue_tail(&drop, skb);
+		else if (b67_ac_txq_len(&d->txq[fifo]) >= B67_AC_TX_INFLIGHT)
+			ieee80211_stop_queue(d->wl->hw,
+					     skb_get_queue_mapping(skb));
+	}
+	spin_unlock_bh(&d->lock);
+	ieee80211_purge_tx_queue(d->wl->hw, &drop);
+}
+
+/*
  * The frames of an A-MPDU. After the last one that is lost mac80211 sends a
  * block ack request, so that the station does not wait for it.
  */
@@ -1249,7 +1325,7 @@ static void b67_ac_tx_done(struct b67_ac_dma *d, unsigned int fifo,
 	struct ieee80211_tx_info *info;
 	struct sk_buff_head done;
 	struct sk_buff *skb;
-	bool wake, ampdu;
+	bool wake, ampdu, asleep = false;
 
 	__skb_queue_head_init(&done);
 	spin_lock_bh(&d->lock);
@@ -1282,8 +1358,13 @@ static void b67_ac_tx_done(struct b67_ac_dma *d, unsigned int fifo,
 		sta = ieee80211_find_sta(info->control.vif,
 					 ((struct ieee80211_hdr *)skb->data)->addr1);
 		if (sta) {
+			asleep = READ_ONCE(((struct b67_ac_sta *)
+					    sta->drv_priv)->asleep);
 			b67_ac_tx_ampdu_rates(d->wl, sta, skb, w);
-			b67_ac_tx_ampdu_retry(d, sta, fifo, &done, w);
+			if (asleep)
+				b67_ac_tx_hold(sta, &done, w);
+			else
+				b67_ac_tx_ampdu_retry(d, sta, fifo, &done, w);
 		}
 		b67_ac_tx_ampdu_report(&done, w);
 	} else {
@@ -1292,6 +1373,9 @@ static void b67_ac_tx_done(struct b67_ac_dma *d, unsigned int fifo,
 	while ((skb = __skb_dequeue(&done)))
 		ieee80211_tx_status_ni(d->wl->hw, skb);
 	rcu_read_unlock();
+	/* Its frames may all be back now: ac.c's object select 7 */
+	if (asleep)
+		b67_ac_ps_kick(d->wl);
 	spin_lock_bh(&d->lock);
 	wake &= b67_ac_txq_len(q) < B67_AC_TX_INFLIGHT;
 	spin_unlock_bh(&d->lock);

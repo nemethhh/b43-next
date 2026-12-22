@@ -3,6 +3,7 @@
 #define B67_AC_DMA_H_
 
 #include <linux/ieee80211.h>
+#include <linux/skbuff.h>
 #include <linux/types.h>
 
 struct b67_wl;
@@ -26,6 +27,9 @@ struct sk_buff;
 struct b67_ac_sta {
 	u8 win[IEEE80211_NUM_TIDS];	/* Block ack window of a session, or 0 */
 	bool bfm;			/* Beamformed, in slot 0 (ac.c) */
+	bool asleep;			/* In power save, as mac80211 says */
+	struct sk_buff_head held;	/* MPDUs it did not get while asleep */
+	struct ieee80211_key_conf *ptk;	/* Its pairwise key in the core, or NULL */
 };
 
 struct b67_ac_dma *b67_ac_dma_alloc(struct b67_wl *wl);
@@ -36,6 +40,8 @@ void b67_ac_dma_stop(struct b67_ac_dma *d);
 int b67_ac_dma_tx(struct b67_ac_dma *d, struct ieee80211_sta *sta,
 		  struct sk_buff *skb, bool group);
 bool b67_ac_dma_group_empty(struct b67_ac_dma *d);
+bool b67_ac_dma_sta_queued(struct b67_ac_dma *d, struct ieee80211_sta *sta);
+void b67_ac_dma_awake(struct b67_ac_dma *d, struct ieee80211_sta *sta);
 void b67_ac_dma_txstatus(struct b67_ac_dma *d);
 void b67_ac_dma_rx(struct b67_ac_dma *d);
 bool b67_ac_dma_pending(struct b67_ac_dma *d);
