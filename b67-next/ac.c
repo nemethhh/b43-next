@@ -33,6 +33,7 @@
 #include "phy_ax.h"
 #include "radio_20693.h"
 #include "tables_phy_ac.h"
+#include "tables_phy_ac_2g.h"
 
 #define B67_AC_WATCHDOG_MS	1000
 #define B67_AC_TEMP_TICKS	10
@@ -111,7 +112,7 @@ static struct ieee80211_rate b67_ac_rates_2g[] = {
 static ushort modparam_ac_chanspec[2];
 module_param_array_named(ac_chanspec, modparam_ac_chanspec, ushort, NULL,
 			 0444);
-MODULE_PARM_DESC(ac_chanspec, "BCM4366c0: the first chanspec of each bus, and with it its band: 0x1001 to 0x100b for 2.4 GHz (default: the first channel of the band that the board's device ID and ieee80211-freq-limit leave; 0xd024, 36/20, when they leave both)");
+MODULE_PARM_DESC(ac_chanspec, "BCM4366c0: the first chanspec of each bus, and with it its band: 0x1001 to 0x100c for 2.4 GHz (default: the first channel of the band that the board's device ID and ieee80211-freq-limit leave; 0xd024, 36/20, when they leave both)");
 
 static bool modparam_ac_txbf = true;
 module_param_named(ac_txbf, modparam_ac_txbf, bool, 0444);
@@ -1060,28 +1061,34 @@ static u32 b67_ac_chan_flags(unsigned int chan)
 }
 
 /*
- * Channels 1 to 11 of 2.4 GHz, at 20 and 40 MHz: the PHY has rows of all.
- * cfg80211 sets the HT40 flags of 2.4 GHz.
+ * The 20 MHz channels of b67_ac_chans_2g[]. cfg80211 sets the HT40 flags of
+ * 2.4 GHz: the rows have every 40 MHz centre of these channels.
  */
 static int b67_ac_band_2g(struct b67_wl *wl)
 {
 	struct ieee80211_supported_band *band = &wl->ac_dev->band_2g;
 	struct ieee80211_channel *ch;
-	unsigned int i;
+	unsigned int i, n = 0;
 
-	ch = devm_kcalloc(&wl->core->dev, 11, sizeof(*ch), GFP_KERNEL);
+	ch = devm_kcalloc(&wl->core->dev, ARRAY_SIZE(b67_ac_chans_2g),
+			  sizeof(*ch), GFP_KERNEL);
 	if (!ch)
 		return -ENOMEM;
-	for (i = 0; i < 11; i++) {
-		ch[i].band = NL80211_BAND_2GHZ;
-		ch[i].center_freq = ieee80211_channel_to_frequency(i + 1,
+	for (i = 0; i < ARRAY_SIZE(b67_ac_chans_2g); i++) {
+		u16 cs = b67_ac_chans_2g[i].chanspec;
+
+		if (!b67_ac_20mhz(cs))
+			continue;
+		ch[n].band = NL80211_BAND_2GHZ;
+		ch[n].center_freq = ieee80211_channel_to_frequency(cs & 0xff,
 							NL80211_BAND_2GHZ);
-		ch[i].hw_value = 0x1000 | (i + 1);
-		ch[i].max_power = B67_AC_POWER_MAX_2G;
+		ch[n].hw_value = cs;
+		ch[n].max_power = B67_AC_POWER_MAX_2G;
+		n++;
 	}
 	band->band = NL80211_BAND_2GHZ;
 	band->channels = ch;
-	band->n_channels = 11;
+	band->n_channels = n;
 	band->bitrates = b67_ac_rates_2g;
 	band->n_bitrates = ARRAY_SIZE(b67_ac_rates_2g);
 	b67_ac_band_caps(wl, band);

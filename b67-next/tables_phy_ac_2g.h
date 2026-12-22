@@ -88,6 +88,6 @@ struct b67_ac_chan_2g {
 	u16 radio_e08;
 	u16 radio_e04;
 };
-extern const struct b67_ac_chan_2g b67_ac_chans_2g[18];
+extern const struct b67_ac_chan_2g b67_ac_chans_2g[20];
 
 #endif /* B67_TABLES_PHY_AC_2G_H_ */

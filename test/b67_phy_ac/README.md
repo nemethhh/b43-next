@@ -80,8 +80,11 @@ trace D of the same firmware and board: the channels 2 to 10 and the 40 MHz
 centres 5 to 8 that A lacks, and repeats (`UPS_24_D`, `CALS_24_D`). Trace D
 is not public. `EFW24_E` names trace E: the same firmware as a station, in
 passive scans of 1 to 11; `check` scores its switches (`SWS_24_E`,
-`SCANS_24_E`). Trace E is not public either. `make gen24` writes
-`tables_phy_ac_2g.[ch]` from the ups of A and D (`gen24.py`).
+`SCANS_24_E`). Trace E is not public either. `EFW24_G2` names trace G2:
+the RT-AC86U's own firmware 10.10.122.20 as an AP on 12 and the 40 MHz
+centre 10, which 10.28.2 refuses (`UPS_24_G2`). It is not public. `make
+gen24` writes `tables_phy_ac_2g.[ch]` from the ups of A and D, and only the
+rows of G2's ups (`gen24.py --rows`).
 
 ```sh
 make -C test/b67_phy_ac check EFW24=.../ap-2g.txt.gz EFW24_D=.../D-trace.txt.gz \
