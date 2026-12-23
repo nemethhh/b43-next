@@ -1379,6 +1379,7 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 			      NL80211_EXT_FEATURE_CAN_REPLACE_PTK0);
 	/* The TX status has the airtime */
 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_AIRTIME_FAIRNESS);
+	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_AQL);
 	SET_IEEE80211_PERM_ADDR(hw, wl->addr);
 	bcmn_set_drvdata(core, hw);
 	err = ieee80211_register_hw(hw);

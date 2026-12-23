@@ -441,6 +441,8 @@ void b67_ac_dma_stop(struct b67_ac_dma *d)
 				continue;
 			dma_unmap_single(d->dev, q->map[i], q->skb[i]->len,
 					 DMA_TO_DEVICE);
+			/* mac80211 gives the airtime back by the MAC header */
+			skb_pull(q->skb[i], B67_AC_TOE_LEN + B67_AC_TXH_LEN);
 			ieee80211_free_txskb(d->wl->hw, q->skb[i]);
 			q->skb[i] = NULL;
 		}
@@ -1427,6 +1429,9 @@ void b67_ac_dma_txstatus(struct b67_ac_dma *d)
 			       (w[0] >> (16 + B67_AC_FID_SLOT_SHIFT)) %
 			       B67_AC_DESCS,
 			       max(FIELD_GET(B67_AC_TXS_MPDUS, w[0]), 1), w);
+		/* mac80211's multicast queue is one of AC_BE */
+		if (fifo == B67_AC_TX_GROUP)
+			fifo = B67_AC_TX_FIFOS - 1 - IEEE80211_AC_BE;
 		pull |= BIT(fifo);
 	}
 	for_each_set_bit(fifo, &pull, B67_AC_TX_FIFOS)
