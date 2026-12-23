@@ -212,6 +212,28 @@ static void b67_ac_phy_reset(struct bcmn_device *core, u16 chanspec)
 }
 
 /*
+ * mac80211's TX power, which has the limit of the primary channel. At 160 MHz
+ * 52 to 64 can have a lower one: then that one for all.
+ */
+static int b67_ac_power(struct b67_wl *wl)
+{
+	const struct cfg80211_chan_def *def = &wl->hw->conf.chandef;
+	int power = wl->hw->conf.power_level;
+	struct ieee80211_channel *ch;
+	int ofs;
+
+	if (def->width != NL80211_CHAN_WIDTH_160)
+		return power;
+	for (ofs = -70; ofs <= 70; ofs += 20) {
+		ch = ieee80211_get_channel(wl->hw->wiphy,
+					   def->center_freq1 + ofs);
+		if (ch)
+			power = min(power, ch->max_power);
+	}
+	return power;
+}
+
+/*
  * The core out of reset with the PHY's clock, as b43's AC core reset. Before
  * it the chip's memory: with that core in reset, the receive DMA takes its
  * descriptors but never writes a frame.
@@ -489,7 +511,7 @@ static int b67_ac_up(struct b67_wl *wl)
 	if (err)
 		goto fail;
 	wl->ac.chanspec = wl->chanspec;
-	b67_phy_ac_set_power(wl, wl->hw->conf.power_level);
+	b67_phy_ac_set_power(wl, b67_ac_power(wl));
 	b67_phy_ac_tpc_start_target(wl);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_AGING_THRSH,
 			B67_AC_AGING_THRSH);
@@ -1028,7 +1050,7 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 		err = b67_phy_ac_idle_tssi_160(wl);
 	if (!err) {
 		wl->ac.chanspec = chanspec;
-		b67_phy_ac_set_power(wl, wl->hw->conf.power_level);
+		b67_phy_ac_set_power(wl, b67_ac_power(wl));
 		/* A switch starts them where they were */
 		if (init)
 			b67_phy_ac_tpc_start_target(wl);
@@ -1047,7 +1069,7 @@ static int b67_ac_set_power(struct b67_wl *wl)
 
 	if (err)
 		return err;
-	b67_phy_ac_set_power(wl, wl->hw->conf.power_level);
+	b67_phy_ac_set_power(wl, b67_ac_power(wl));
 	b67_phy_ac_tpc_start_target(wl);
 	b67_lmac_resume(wl);
 	return 0;
