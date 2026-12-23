@@ -31,6 +31,7 @@ struct sk_buff;
 /* The driver's area of mac80211's station */
 struct b67_ac_sta {
 	u8 win[IEEE80211_NUM_TIDS];	/* Block ack window of a session, or 0 */
+	bool authorized;
 	bool bfm;			/* Beamformed, in slot 0 (ac.c) */
 	bool asleep;			/* In power save, as mac80211 says */
 	struct sk_buff_head held;	/* MPDUs it did not get while asleep */

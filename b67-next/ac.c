@@ -1229,7 +1229,18 @@ static void b67_ac_txbf_link(struct b67_wl *wl, struct ieee80211_vif *vif,
 	WRITE_ONCE(((struct b67_ac_sta *)sta->drv_priv)->bfm, true);
 }
 
-/* Without the beamformed frames the microcode does not sound the slot */
+static void b67_ac_txbf_next(void *data, struct ieee80211_sta *sta)
+{
+	struct b67_wl *wl = data;
+
+	if (((struct b67_ac_sta *)sta->drv_priv)->authorized)
+		b67_ac_txbf_link(wl, wl->ac_dev->vif, sta);
+}
+
+/*
+ * Without the beamformed frames the microcode does not sound the slot. The
+ * first beamformee that is still there takes it.
+ */
 static void b67_ac_txbf_unlink(struct b67_wl *wl, struct ieee80211_sta *sta)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
@@ -1238,6 +1249,7 @@ static void b67_ac_txbf_unlink(struct b67_wl *wl, struct ieee80211_sta *sta)
 		return;
 	WRITE_ONCE(((struct b67_ac_sta *)sta->drv_priv)->bfm, false);
 	m->bfee = NULL;
+	ieee80211_iterate_stations_mtx(wl->hw, b67_ac_txbf_next, wl);
 }
 
 /* Of a station: its AP lets it in, or not any more */
@@ -1268,6 +1280,7 @@ static int b67_ac_op_sta_state(struct ieee80211_hw *hw,
 			b67_ac_ps_name(wl, NULL);
 		ieee80211_purge_tx_queue(hw, &s->held);
 	}
+	s->authorized = new_state == IEEE80211_STA_AUTHORIZED;
 	if (new_state == IEEE80211_STA_AUTHORIZED)
 		b67_ac_txbf_link(hw->priv, vif, sta);
 	else if (old_state == IEEE80211_STA_AUTHORIZED)
