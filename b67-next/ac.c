@@ -17,6 +17,7 @@
  */
 
 #include <linux/debugfs.h>
+#include <linux/delay.h>
 #include <linux/etherdevice.h>
 #include <linux/interrupt.h>
 #include <linux/of_net.h>
@@ -38,6 +39,7 @@
 #include "tables_phy_ac_2g.h"
 
 #define B67_AC_WATCHDOG_MS	1000
+#define B67_AC_UP_TRIES		5	/* One second apart */
 #define B67_AC_TEMP_TICKS	10
 #define B67_AC_TXERR_TICKS	5	/* In a row with PHY TX errors */
 #define B67_AC_STALL_TICKS	5	/* In a row without a TX status */
@@ -322,7 +324,7 @@ static int b67_ac_up(struct b67_wl *wl)
 	if (!err)
 		err = b67_ac_dma_start(m->dma, &m->rings);
 	if (err)
-		return err;
+		goto fail_core;
 	err = b67_lmac_up(wl, &m->rings);
 	if (err)
 		goto fail;
@@ -369,6 +371,7 @@ static int b67_ac_up(struct b67_wl *wl)
 fail:
 	b67_lmac_stop(wl);
 	b67_ac_dma_stop(m->dma);
+fail_core:
 	bcmn_core_disable(wl->core, 0);
 	wl->state = 0;
 	return err;
@@ -723,8 +726,20 @@ static void b67_ac_op_wake_tx_queue(struct ieee80211_hw *hw,
 static int b67_ac_op_start(struct ieee80211_hw *hw)
 {
 	struct b67_wl *wl = hw->priv;
+	unsigned int i;
+	int err;
 
-	return b67_ac_up(wl);
+	/* An error here in a restart makes mac80211 close all interfaces */
+	for (i = 1; ; i++) {
+		err = b67_ac_up(wl);
+		if (!err)
+			return 0;
+		dev_err(&wl->core->dev, "up %u of %u failed: %d\n", i,
+			B67_AC_UP_TRIES, err);
+		if (i == B67_AC_UP_TRIES)
+			return err;
+		msleep(1000);
+	}
 }
 
 static void b67_ac_op_stop(struct ieee80211_hw *hw, bool suspend)
