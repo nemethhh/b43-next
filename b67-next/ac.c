@@ -716,6 +716,23 @@ static void b67_ac_group_work(struct wiphy *wiphy, struct wiphy_work *work)
 }
 
 /*
+ * The own address, for which the microcode acknowledges. Not in a CAC, an AP
+ * without beacons on a radar channel: nothing may go out there.
+ */
+static void b67_ac_self_write(struct b67_wl *wl)
+{
+	struct ieee80211_vif *vif = wl->ac_dev->vif;
+
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
+	    vif->type == NL80211_IFTYPE_AP && !wl->ac_dev->ap &&
+	    cfg80211_chandef_dfs_required(wl->hw->wiphy, &wl->hw->conf.chandef,
+					  NL80211_IFTYPE_AP) > 0)
+		b67_amt_write(wl, B67_AMT_SELF, NULL, 0);
+	else
+		b67_amt_write(wl, B67_AMT_SELF, vif->addr, B67_AMT_F_SELF);
+}
+
+/*
  * A chanspec change: a switch where the PHY has one, an init otherwise. An
  * init also where it arms the radar detector: the firmware arms it in an
  * up's init, and its switches arm nothing (phy_ac.c).
@@ -748,6 +765,8 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 		b67_phy_ac_set_power(wl, wl->hw->conf.power_level);
 		b67_ac_beacon_chan(wl);
 	}
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && wl->ac_dev->vif)
+		b67_ac_self_write(wl);
 	b67_lmac_resume(wl);
 	return err;
 }
@@ -929,7 +948,7 @@ static int b67_ac_op_add_interface(struct ieee80211_hw *hw,
 		return -EOPNOTSUPP;
 	m->vif = vif;
 	if (m->up)
-		b67_amt_write(wl, B67_AMT_SELF, vif->addr, B67_AMT_F_SELF);
+		b67_ac_self_write(wl);
 	b67_ac_radar_check(wl);
 	return 0;
 }
@@ -1048,6 +1067,8 @@ static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 		 */
 		if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->ap && m->cal_due)
 			b67_ac_calibrate(wl);
+		if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS))
+			b67_ac_self_write(wl);
 		if (m->ap) {
 			b67_ac_beacon_work(wl->hw->wiphy, &m->beacon.work);
 			b67_ac_bss_start(wl, conf);
