@@ -689,12 +689,30 @@ static bool b67_ac_rate_fits(const struct b67_ac_rate_block *r,
 			    le16_to_cpu(r->tx_rate)) <= B67_AC_RATE_US_MAX;
 }
 
+static bool b67_ac_rate_is_mcs(const struct ieee80211_tx_rate *rate)
+{
+	return rate->flags & (IEEE80211_TX_RC_VHT_MCS | IEEE80211_TX_RC_MCS);
+}
+
+static void b67_ac_rate(struct b67_wl *wl, struct b67_ac_rate_block *r,
+			const struct ieee80211_tx_rate *rate, bool ldpc,
+			unsigned int len)
+{
+	if (rate->flags & IEEE80211_TX_RC_VHT_MCS)
+		b67_ac_rate_vht(wl, r, rate, ldpc);
+	else if (rate->flags & IEEE80211_TX_RC_MCS)
+		b67_ac_rate_ht(wl, r, rate, ldpc, len);
+	else
+		b67_ac_rate_legacy(wl, r, rate, len);
+}
+
 /*
  * The microcode tries the rates in order, and mac80211's count of each is not
  * its: it goes on to the next one after the tries of B67_SHM_SH_SFFBLIM and
  * _LFFBLIM, up to the limits in B67_SHM_SC_SRLIMIT and _LRLIMIT. Those after
  * one that it does not take are cut from the frame, for its status. So are a
- * later rate that is too slow for the frame and those after it.
+ * later rate that is too slow for the frame and those after it. The first one
+ * gets a higher MCS instead.
  */
 static void b67_ac_txh_rates(struct b67_wl *wl, struct b67_ac_txh *h,
 			     const struct ieee80211_sta *sta,
@@ -714,12 +732,14 @@ static void b67_ac_txh_rates(struct b67_wl *wl, struct b67_ac_txh *h,
 		/* SVHT is of all the rates */
 		if (vht && !(rates[i].flags & IEEE80211_TX_RC_VHT_MCS))
 			break;
-		if (vht)
-			b67_ac_rate_vht(wl, r, &rates[i], ldpc);
-		else if (rates[i].flags & IEEE80211_TX_RC_MCS)
-			b67_ac_rate_ht(wl, r, &rates[i], ldpc, len);
-		else
-			b67_ac_rate_legacy(wl, r, &rates[i], len);
+		b67_ac_rate(wl, r, &rates[i], ldpc, len);
+		/* An A-MSDU made for a fast rate and sent again at a slow one */
+		while (!i && b67_ac_rate_is_mcs(&rates[0]) &&
+		       !b67_ac_rate_fits(r, len) && rates[0].idx % 8 < 7) {
+			rates[0].idx++;
+			memset(r, 0, sizeof(*r));
+			b67_ac_rate(wl, r, &rates[0], ldpc, len);
+		}
 		if (i && !b67_ac_rate_fits(r, len)) {
 			memset(r, 0, sizeof(*r));
 			break;
