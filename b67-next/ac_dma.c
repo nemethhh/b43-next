@@ -324,33 +324,32 @@ static void b67_ac_desc(struct b67_ac_dma *d, struct b67_dmadesc64 *desc,
 	desc->control0 = cpu_to_le32(ctl0);
 }
 
-static int b67_ac_rx_post(struct b67_ac_dma *d, unsigned int fifo,
-			  unsigned int i, struct sk_buff *skb)
+/* A mapped buffer to slot @i of the ring */
+static void b67_ac_rx_post(struct b67_ac_dma *d, unsigned int fifo,
+			   unsigned int i, struct sk_buff *skb, dma_addr_t map)
 {
 	struct b67_ac_rxq *q = &d->rxq[fifo];
-	dma_addr_t map;
 
-	map = dma_map_single(d->dev, skb->data, B67_AC_RX_BUF, DMA_FROM_DEVICE);
-	if (dma_mapping_error(d->dev, map))
-		return -ENOMEM;
 	q->skb[i] = skb;
 	q->map[i] = map;
 	b67_ac_desc(d, &d->ring[B67_AC_RING_RX(fifo)][i], i, 0, B67_AC_RX_BUF,
 		    map);
-	return 0;
 }
 
 static int b67_ac_rx_refill(struct b67_ac_dma *d, unsigned int fifo,
 			    unsigned int i)
 {
 	struct sk_buff *skb = dev_alloc_skb(B67_AC_RX_BUF);
+	dma_addr_t map;
 
 	if (!skb)
 		return -ENOMEM;
-	if (b67_ac_rx_post(d, fifo, i, skb)) {
+	map = dma_map_single(d->dev, skb->data, B67_AC_RX_BUF, DMA_FROM_DEVICE);
+	if (dma_mapping_error(d->dev, map)) {
 		dev_kfree_skb_any(skb);
 		return -ENOMEM;
 	}
+	b67_ac_rx_post(d, fifo, i, skb, map);
 	return 0;
 }
 
@@ -1748,8 +1747,8 @@ bool b67_ac_dma_pending(struct b67_ac_dma *d)
 
 /*
  * Each receive FIFO's frames up to its current descriptor; B67_AC_RX_POSTED
- * buffers stay posted from the next one on, a frame dropped when no new
- * buffer takes its place
+ * buffers stay posted from the next one on. Without a new buffer a frame is
+ * dropped, and its own buffer goes back, still mapped.
  */
 void b67_ac_dma_rx(struct b67_ac_dma *d)
 {
@@ -1769,14 +1768,15 @@ void b67_ac_dma_rx(struct b67_ac_dma *d)
 			unsigned int j = (i + B67_AC_RX_POSTED) % B67_AC_DESCS;
 			struct sk_buff *skb = q->skb[i];
 
-			dma_unmap_single(d->dev, q->map[i], B67_AC_RX_BUF,
-					 DMA_FROM_DEVICE);
 			q->skb[i] = NULL;
 			q->next = (i + 1) % B67_AC_DESCS;
-			if (!b67_ac_rx_refill(d, f, j))
-				b67_ac_rx_take(d, q, skb);
-			else if (b67_ac_rx_post(d, f, j, skb))
-				dev_kfree_skb_any(skb);
+			if (b67_ac_rx_refill(d, f, j)) {
+				b67_ac_rx_post(d, f, j, skb, q->map[i]);
+				continue;
+			}
+			dma_unmap_single(d->dev, q->map[i], B67_AC_RX_BUF,
+					 DMA_FROM_DEVICE);
+			b67_ac_rx_take(d, q, skb);
 		}
 		if (n)
 			b67_write32(wl, rcv + B67_DMA64_RXINDEX,
