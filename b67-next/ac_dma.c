@@ -366,6 +366,8 @@ struct b67_ac_dma *b67_ac_dma_alloc(struct b67_wl *wl)
 	d->wl = wl;
 	d->dev = wl->core->dma_dev;
 	d->ext = bcmn_core_dma_translation(wl->core);
+	/* Else b67_ac_dma_tx() has to copy frames to make room for them */
+	wl->hw->extra_tx_headroom = B67_AC_TOE_LEN + B67_AC_TXH_LEN;
 	spin_lock_init(&d->lock);
 	spin_lock_init(&d->log.lock);
 	return d;
