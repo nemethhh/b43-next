@@ -10,6 +10,7 @@
 
 #include "bcmn_private.h"
 #include <linux/gpio/driver.h>
+#include <linux/of.h>
 #include <linux/property.h>
 #include <bcma-next/bcmn.h>
 
@@ -69,7 +70,9 @@ int bcmn_gpio_init(struct bcmn_drv_cc *cc)
 	chip->direction_input	= bcmn_gpio_direction_input;
 	chip->direction_output	= bcmn_gpio_direction_output;
 	chip->parent		= bus->dev;
-	chip->fwnode		= dev_fwnode(bus->dev);
+	chip->fwnode		= bus->mode_node ?
+				  of_fwnode_handle(bus->mode_node) :
+				  dev_fwnode(bus->dev);
 	/* The kernel's bcma default: 32 only on some SoCs */
 	chip->ngpio		= 16;
 	chip->base		= -1;

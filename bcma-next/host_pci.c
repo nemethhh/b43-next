@@ -10,6 +10,11 @@
 #include <bcma-next/bcmn.h>
 #include <linux/pci.h>
 #include <linux/module.h>
+#include <linux/of.h>
+
+static char *modparam_card_mode;
+module_param_named(card_mode, modparam_card_mode, charp, 0444);
+MODULE_PARM_DESC(card_mode, "PCI cards: the child node of the card's DT node with the GPIO hogs and frequency limits to use, e.g. dual-5g on the Aruba AP-344 (default: the card's node itself)");
 
 static void bcmn_host_pci_switch_core(struct bcmn_device *core)
 {
@@ -184,6 +189,29 @@ static const struct bcmn_host_ops bcmn_host_pci_ops = {
 	.awrite32_wrap2	= bcmn_host_pci_awrite32_wrap2,
 };
 
+static void bcmn_host_pci_put_mode(void *node)
+{
+	of_node_put(node);
+}
+
+/* The DT node of card_mode. A card without that node works as without the mode */
+static int bcmn_host_pci_get_mode(struct bcmn_bus *bus)
+{
+	struct device *dev = bus->dev;
+
+	if (!modparam_card_mode || !*modparam_card_mode)
+		return 0;
+	bus->mode_node = of_get_child_by_name(dev->of_node, modparam_card_mode);
+	if (!bus->mode_node) {
+		dev_warn(dev, "card_mode %s: not in this card's DT node, ignored\n",
+			 modparam_card_mode);
+		return 0;
+	}
+	dev_info(dev, "card_mode %s\n", modparam_card_mode);
+	return devm_add_action_or_reset(dev, bcmn_host_pci_put_mode,
+					bus->mode_node);
+}
+
 static int bcmn_host_pci_probe(struct pci_dev *dev,
 			       const struct pci_device_id *id)
 {
@@ -216,6 +244,9 @@ static int bcmn_host_pci_probe(struct pci_dev *dev,
 	}
 
 	bus->dev = &dev->dev;
+	err = bcmn_host_pci_get_mode(bus);
+	if (err)
+		return err;
 
 	/* Map MMIO */
 	bus->mmio = pcim_iomap_region(dev, 0, "bcma-next-pci-bridge");

@@ -51,3 +51,40 @@ RF switch with GPIO 14 high and GPIO 15 low:
 	};
 };
 ```
+
+## Modes of a card
+
+A board can have more than one fixed setting of a card, for example another
+path of an RF switch with another part of the band. Each other setting is a
+child of the card's node, and the module parameter `card_mode` names the one
+to use. With it the GPIO controller takes its hogs, and the 802.11 core its
+`ieee80211-freq-limit`, from that child and not from the card's node. A card
+without that child ignores the parameter, with a warning.
+
+The Aruba AP-344 has the mode `dual-5g`: radio 0 sends the upper part of the
+5 GHz band and radio 1 the lower part, on two sets of antennas. Radio 0's node
+gets this child next to the hogs above:
+
+```dts
+			dual-5g {
+				gpio-controller;
+				#gpio-cells = <2>;
+				ieee80211-freq-limit = <5470000 5850000>;
+
+				rf-switch-gpio14-hog {
+					gpio-hog;
+					gpios = <14 GPIO_ACTIVE_HIGH>;
+					output-low;
+					line-name = "rf-switch-gpio14";
+				};
+
+				rf-switch-gpio15-hog {
+					gpio-hog;
+					gpios = <15 GPIO_ACTIVE_HIGH>;
+					output-high;
+					line-name = "rf-switch-gpio15";
+				};
+			};
+```
+
+The mode is read when the module loads. To change it, load the module again.

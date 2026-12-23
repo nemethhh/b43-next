@@ -247,8 +247,12 @@ void bcmn_prepare_core(struct bcmn_bus *bus, struct bcmn_device *core)
 		core->dma_dev = bus->dev;
 		core->irq = bus->host_pci->irq;
 		/* The wiphy's device: cfg80211 reads the card's DT node from it */
-		if (core->id.id == BCMN_CORE_80211 && !core->dev.of_node)
-			device_set_of_node_from_dev(&core->dev, bus->dev);
+		if (core->id.id == BCMN_CORE_80211 && !core->dev.of_node) {
+			if (bus->mode_node)
+				core->dev.of_node = of_node_get(bus->mode_node);
+			else
+				device_set_of_node_from_dev(&core->dev, bus->dev);
+		}
 		break;
 	case BCMN_HOSTTYPE_SOC:
 		if (IS_ENABLED(CONFIG_OF) && bus->dev) {

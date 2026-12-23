@@ -368,6 +368,7 @@ struct bcmn_bus {
 	enum bcmn_hosttype hosttype;
 	bool host_is_pcie2; /* Used for BCMN_HOSTTYPE_PCI only */
 	struct pci_dev *host_pci; /* PCI bus pointer (BCMN_HOSTTYPE_PCI only) */
+	struct device_node *mode_node; /* The DT node of card_mode, or NULL */
 
 	struct bcmn_chipinfo chipinfo;
 
