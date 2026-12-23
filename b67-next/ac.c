@@ -42,6 +42,9 @@
 #define B67_AC_UP_TRIES		5	/* One second apart */
 #define B67_AC_TEMP_TICKS	10
 #define B67_AC_TXERR_TICKS	5	/* In a row with PHY TX errors */
+#define B67_AC_RESTARTS		3	/* In a row, at once */
+#define B67_AC_HOLD		(60 * HZ)	/* Before the next one */
+#define B67_AC_CALM		(300 * HZ)	/* The end of a row */
 #define B67_AC_STALL_TICKS	5	/* In a row without a TX status */
 #define B67_AC_IRQ_PHY_TXERR	0x00000800	/* As b43's */
 #define B67_AC_BEACON_MS	10	/* Until a template is free */
@@ -77,6 +80,9 @@ struct b67_ac_dev {
 	struct wiphy_delayed_work watchdog;
 	unsigned int ticks;
 	unsigned int txerr_ticks;
+	unsigned int restarts;	/* In a row */
+	unsigned long restarted;	/* The last, in jiffies */
+	bool held;		/* The next one waits */
 	u32 stalls;		/* Of the TX, since the probe */
 	u32 temp[4];		/* b67_phy_ac_tempsense()'s, the last */
 	struct ieee80211_supported_band band_2g;
@@ -546,6 +552,34 @@ static bool b67_ac_hung(struct b67_wl *wl)
 	       wl->state & B67_STATE_FAULTED;
 }
 
+/*
+ * Whether a restart may come now. A fault that restarts do not cure must not
+ * fill the log: from the fourth in a row on each waits, twice as long as the
+ * one before, from one minute to 32.
+ */
+static bool b67_ac_restart_due(struct b67_wl *wl)
+{
+	struct b67_ac_dev *m = wl->ac_dev;
+	unsigned long next = m->restarted;
+
+	if (m->restarts >= B67_AC_RESTARTS)
+		next += B67_AC_HOLD << min(m->restarts - B67_AC_RESTARTS, 5);
+	if (m->restarts && time_before(jiffies, next)) {
+		if (!m->held)
+			dev_err(&wl->core->dev, "restart %u in a row held for %u s\n",
+				m->restarts + 1,
+				jiffies_to_msecs(next - jiffies) / 1000);
+		m->held = true;
+		return false;
+	}
+	if (time_after(jiffies, next + B67_AC_CALM))
+		m->restarts = 0;
+	m->restarts++;
+	m->restarted = jiffies;
+	m->held = false;
+	return true;
+}
+
 static void b67_ac_watchdog(struct wiphy *wiphy, struct wiphy_work *work)
 {
 	struct b67_ac_dev *m = container_of(work, struct b67_ac_dev,
@@ -559,7 +593,7 @@ static void b67_ac_watchdog(struct wiphy *wiphy, struct wiphy_work *work)
 		b67_ac_tempsense(wl);
 	b67_ac_irq_missed(wl);
 	b67_ac_tx_watch(wl);
-	if (b67_ac_hung(wl)) {
+	if (b67_ac_hung(wl) && b67_ac_restart_due(wl)) {
 		dev_err(&wl->core->dev, "restart: interrupt reason 0x%08x, state 0x%04x, PHY TX errors for %u s\n",
 			b67_read32(wl, B67_MMIO_GEN_IRQ_REASON), wl->state,
 			m->txerr_ticks);
