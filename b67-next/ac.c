@@ -154,7 +154,20 @@ static bool b67_ac_20mhz(u16 chanspec)
 	return (chanspec & 0x3800) == 0x1000;
 }
 
-/* The core out of reset with the PHY's clock, as b43's AC core reset */
+/*
+ * The PHY's reset at the width of @chanspec. Some registers take their
+ * value for the width only here, and no init writes them (0x06d0, 0x0273).
+ */
+static void b67_ac_phy_reset(struct bcmn_device *core, u16 chanspec)
+{
+	b67_ioctl_maskset(core, ~(B67_BCMA_IOCTL_PHY_BW | B67_IOCTL_BW_160),
+			  b67_phy_ax_ioctl_bw(chanspec) |
+			  B67_BCMA_IOCTL_PHY_RESET | BCMN_IOCTL_FGC);
+	b67_ioctl_maskset(core, ~(B67_BCMA_IOCTL_PHY_RESET |
+				  B67_BCMA_IOCTL_PHY_CLKEN | BCMN_IOCTL_FGC), 0);
+	b67_ioctl_maskset(core, ~0, B67_BCMA_IOCTL_PHY_CLKEN);
+}
+
 /*
  * The core out of reset with the PHY's clock, as b43's AC core reset. Before
  * it the chip's memory: with that core in reset, the receive DMA takes its
@@ -164,7 +177,6 @@ static int b67_ac_core_up(struct b67_wl *wl)
 {
 	struct bcmn_device *core = wl->core;
 	struct bcmn_device *mem = bcmn_find_core(core->bus, BCMN_CORE_SYS_MEM);
-	const u32 bw = b67_phy_ax_ioctl_bw(wl->chanspec);
 	u16 rev, id;
 	u32 tmp;
 	int err;
@@ -188,11 +200,7 @@ static int b67_ac_core_up(struct b67_wl *wl)
 		dev_err(&core->dev, "no HT clock: clk_ctl_st 0x%08x\n", tmp);
 		return -ETIMEDOUT;
 	}
-	b67_ioctl_maskset(core, ~B67_BCMA_IOCTL_PHY_BW,
-			  bw | B67_BCMA_IOCTL_PHY_RESET | BCMN_IOCTL_FGC);
-	b67_ioctl_maskset(core, ~(B67_BCMA_IOCTL_PHY_RESET |
-				  B67_BCMA_IOCTL_PHY_CLKEN | BCMN_IOCTL_FGC), 0);
-	b67_ioctl_maskset(core, ~0, B67_BCMA_IOCTL_PHY_CLKEN);
+	b67_ac_phy_reset(core, wl->chanspec);
 	/* G mode for 2.4 GHz; MACCTL's bit 31 reads it back (trace A) */
 	if (b67_chanspec_2g(wl->chanspec))
 		b67_ioctl_maskset(core, ~0, B67_BCMA_IOCTL_GMODE);
@@ -817,10 +825,7 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 	else
 		err = b67_phy_ac_switch_chanspec(wl, chanspec);
 	if (err == -EOPNOTSUPP) {
-		/* The PHY comes up only with its width in the I/O control */
-		b67_ioctl_maskset(wl->core,
-				  ~(B67_BCMA_IOCTL_PHY_BW | B67_IOCTL_BW_160),
-				  b67_phy_ax_ioctl_bw(chanspec));
+		b67_ac_phy_reset(wl->core, chanspec);
 		err = b67_phy_ac_init_chanspec(wl, chanspec);
 		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_CHAN, chanspec);
 		wl->ac_dev->cal_due = true;
