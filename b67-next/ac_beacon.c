@@ -20,7 +20,10 @@
 #define B67_AC_TPL_SIZE		0x0280
 #define B67_AC_TPL_HDR		12
 #define B67_AC_SH_TPL_LEN(i)	(0x0018 + 2 * (i))
-/* Set by the host with a new template, cleared by the microcode after use */
+/*
+ * Set by the host with a new template. The microcode takes it soon, not at the
+ * next beacon, and clears the flag of the one before: one stays set
+ */
 #define B67_AC_MACCMD_TPL(i)	BIT(i)
 
 /* OFDM on the four RF cores. The init's 0x0044 makes PHY TX errors */
@@ -91,6 +94,13 @@ bool b67_ac_beacon_dtim_next(struct b67_wl *wl)
 	       b67_shm_read16(wl, B67_SHM_SHARED, B67_SHM_SH_DTIMPER) == 1;
 }
 
+/* PHY control word 1: the primary channel, as in the frames */
+void b67_ac_beacon_chan(struct b67_wl *wl)
+{
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_BEACPWROFF_AC,
+			FIELD_GET(B67_CHANSPEC_SB, wl->chanspec));
+}
+
 /* With a beacon in a template */
 void b67_ac_bss_start(struct b67_wl *wl, const struct ieee80211_bss_conf *conf)
 {
@@ -102,9 +112,7 @@ void b67_ac_bss_start(struct b67_wl *wl, const struct ieee80211_bss_conf *conf)
 			g ? B67_AC_BEACPHYCTL_2G : B67_AC_BEACPHYCTL);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_BTSFOFF,
 			g ? B67_AC_BTSFOFF_2G : B67_AC_BTSFOFF);
-	/* PHY control word 1: the primary channel, as in the frames */
-	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_BEACPWROFF_AC,
-			FIELD_GET(B67_CHANSPEC_SB, wl->chanspec));
+	b67_ac_beacon_chan(wl);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF5,
 			b67_shm_read16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF5) &
 			~B67_AC_HOSTF5_PROBE_REQ);

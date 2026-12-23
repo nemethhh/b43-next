@@ -80,6 +80,8 @@ struct b67_ac_dev {
 	struct wiphy_delayed_work beacon;
 	spinlock_t pull_lock;		/* A round over mac80211's TX queues */
 	struct sk_buff_head group;	/* For after a DTIM beacon */
+	unsigned int tbtts;		/* Counted by the interrupts */
+	unsigned int csa_tbtt;		/* Of the last step of a countdown */
 	struct wiphy_work group_work;
 	u32 filter;		/* MACCTL's filter bits */
 	struct mutex service;	/* The rings, by the IRQ or the watchdog */
@@ -259,8 +261,11 @@ static irqreturn_t b67_ac_irq_thread(int irq, void *data)
 	if (reason & B67_IRQ_TX_OK)
 		b67_ac_dma_txstatus(m->dma);
 	mutex_unlock(&m->service);
-	if (reason & B67_IRQ_TBTT_INDI && !skb_queue_empty(&m->group))
-		wiphy_work_queue(wl->hw->wiphy, &m->group_work);
+	if (reason & B67_IRQ_TBTT_INDI) {
+		WRITE_ONCE(m->tbtts, m->tbtts + 1);
+		if (!skb_queue_empty(&m->group))
+			wiphy_work_queue(wl->hw->wiphy, &m->group_work);
+	}
 	if (READ_ONCE(m->irq_on))
 		b67_write32(wl, B67_MMIO_GEN_IRQ_MASK, B67_AC_IRQS);
 	return IRQ_HANDLED;
@@ -528,10 +533,25 @@ static void b67_ac_beacon_work(struct wiphy *wiphy, struct wiphy_work *work)
 	struct b67_ac_dev *m = container_of(work, struct b67_ac_dev,
 					    beacon.work);
 	struct ieee80211_hw *hw = wiphy_to_ieee80211_hw(wiphy);
+	struct b67_wl *wl = hw->priv;
+	unsigned int tbtts = READ_ONCE(m->tbtts);
 
-	if (m->up && m->ap && !b67_ac_beacon_update(hw->priv, m->ap))
-		wiphy_delayed_work_queue(wiphy, &m->beacon,
-					 msecs_to_jiffies(B67_AC_BEACON_MS));
+	if (!m->up || !m->ap)
+		return;
+	if (!m->ap->bss_conf.csa_active) {
+		if (b67_ac_beacon_update(wl, m->ap))
+			return;
+	} else if (m->csa_tbtt != tbtts) {
+		/* Each update counts down: one per beacon, also with set_tim */
+		m->csa_tbtt = tbtts;
+		if (ieee80211_beacon_cntdwn_is_complete(m->ap, 0)) {
+			ieee80211_csa_finish(m->ap, 0);
+			return;
+		}
+		b67_ac_beacon_update(wl, m->ap);
+	}
+	wiphy_delayed_work_queue(wiphy, &m->beacon,
+				 msecs_to_jiffies(B67_AC_BEACON_MS));
 }
 
 /*
@@ -584,6 +604,7 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 	if (!err) {
 		wl->ac.chanspec = chanspec;
 		b67_phy_ac_set_power(wl, wl->hw->conf.power_level);
+		b67_ac_beacon_chan(wl);
 	}
 	b67_lmac_resume(wl);
 	return err;
@@ -725,8 +746,12 @@ static int b67_ac_config_chan(struct b67_wl *wl,
 		return chanspec;
 	if (!b67_phy_ac_chanspec_known(chanspec))
 		return -EINVAL;
-	if (m->up && chanspec != wl->chanspec)
+	if (m->up && chanspec != wl->chanspec) {
+		/* The template is still the old channel's: b67_ac_ap_changed() */
+		if (m->ap && m->ap->bss_conf.csa_active)
+			b67_ac_bss_stop(wl);
 		err = b67_ac_set_chanspec(wl, chanspec);
+	}
 	wl->chanspec = chanspec;
 	if (!err && m->up && m->cal_due && tx_ok)
 		err = b67_ac_calibrate(wl);
@@ -786,6 +811,9 @@ static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 		}
 	} else if (changed & BSS_CHANGED_BEACON) {
 		b67_ac_beacon_work(wl->hw->wiphy, &m->beacon.work);
+		/* Off since a channel switch */
+		if (!conf->csa_active)
+			b67_maskset32(wl, B67_MMIO_MACCTL, ~0, B67_MACCTL_AP);
 	}
 }
 
@@ -1410,6 +1438,7 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |
 				     BIT(NL80211_IFTYPE_AP) |
 				     BIT(NL80211_IFTYPE_MONITOR);
+	hw->wiphy->flags |= WIPHY_FLAG_HAS_CHANNEL_SWITCH;
 	hw->queues = B67_AC_TX_FIFOS;
 	hw->max_rates = B67_AC_TX_RATES_MAX;
 	hw->max_rate_tries = 7;
