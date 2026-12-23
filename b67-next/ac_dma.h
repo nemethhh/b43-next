@@ -32,6 +32,11 @@ struct b67_ac_sta {
 	struct ieee80211_key_conf *ptk;	/* Its pairwise key in the core, or NULL */
 };
 
+static inline bool b67_ac_sta_asleep(struct ieee80211_sta *sta)
+{
+	return READ_ONCE(((struct b67_ac_sta *)sta->drv_priv)->asleep);
+}
+
 struct b67_ac_dma *b67_ac_dma_alloc(struct b67_wl *wl);
 void b67_ac_dma_free(struct b67_ac_dma *d);
 int b67_ac_dma_start(struct b67_ac_dma *d, struct b67_lmac_rings *rings);

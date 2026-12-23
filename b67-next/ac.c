@@ -633,6 +633,12 @@ void b67_ac_tx_pull(struct b67_wl *wl, u8 ac)
 	rcu_read_lock();
 	ieee80211_txq_schedule_start(wl->hw, ac);
 	while ((txq = ieee80211_next_txq(wl->hw, ac))) {
+		/*
+		 * Its station fell asleep during a round, which put the queue
+		 * back. mac80211 schedules it again after the wake-up call.
+		 */
+		if (txq->sta && b67_ac_sta_asleep(txq->sta))
+			continue;
 		control.sta = txq->sta;
 		while ((skb = ieee80211_tx_dequeue(wl->hw, txq)))
 			b67_ac_op_tx(wl->hw, &control, skb);
