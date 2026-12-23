@@ -87,12 +87,16 @@
 #define B67_PHY_AC_FARROW_DPHASE2_HI		0x606
 #define B67_PHY_AC_FARROW_DPHASE2_LO		0x607
 
+/* At 160 MHz B67_PHY_AC_BW1A to BW6 of each core, at the core stride */
+#define B67_PHY_AC_CORE_BW1A			0x1750
+#define B67_PHY_AC_CORE_BW4			0x1753
+
 #define B67_PHY_AC_CORE_STRIDE			0x200
 #define B67_PHY_AC_ALL_CORES			0x4000	/* Of a write, for every core */
 #define B67_PHY_AC_CORES			4
 #define B67_PHY_AC_OFDM_RATES			8
 #define B67_PHY_AC_MCS				10	/* Of VHT, of one stream */
-#define B67_PHY_AC_BWS				3	/* 20, 40 and 80 MHz */
+#define B67_PHY_AC_BWS				4	/* 20, 40, 80 and 160 MHz */
 #define B67_PHY_AC_CLASSES			8	/* Modulation and coding */
 
 /*
@@ -133,14 +137,19 @@ struct b67_phy_ac {
 	 * after it
 	 */
 	u16 txgain_index;
-	/* Each RF core's TSSI with nothing transmitted, of the last init */
-	u16 idle_tssi[B67_PHY_AC_CORES];
+	/*
+	 * Each RF core's TSSI with nothing transmitted, of the last init or
+	 * calibration; [1] at 160 MHz, 0 if not measured since the init
+	 */
+	u16 idle_tssi[2][B67_PHY_AC_CORES];
 	/* The microcode's patch level: some shared memory words move with it */
 	u16 ucode_patch;
 	/* The band of the chanspec being programmed, or of the last one */
 	bool band_2g;
 	/* A TX power loop had no TSSI: b67_phy_ac_tpc_check() */
 	bool tpc_lost;
+	/* 160 MHz since the last init: a switch leaves some of it at 20 MHz */
+	bool was_160;
 	/* Both VASIP files are there: each up loads them (and it beamforms) */
 	bool vasip;
 	/*
@@ -196,6 +205,8 @@ void b67_phy_ac_txgain_set(struct b67_wl *wl, unsigned int core, u16 index,
 			   const struct b67_phy_ac_gain *gain);
 u16 b67_phy_ac_txgain_nominal(u16 chanspec);
 void b67_phy_ac_idle_tssi(struct b67_wl *wl);
+void b67_phy_ac_idle_tssi_restore(struct b67_wl *wl, bool w160);
+bool b67_phy_ac_160(u16 chanspec);
 void b67_phy_ac_tempsense(struct b67_wl *wl, u32 *sum);
 int b67_phy_ac_calibrate(struct b67_wl *wl);
 

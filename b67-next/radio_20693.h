@@ -24,6 +24,9 @@ struct b67_wl;
 #define B67_RADIO_20693_ID			0x001
 #define  B67_RADIO_20693_ID_20693		0x03eb
 
+/* In place of a core's offset: a write to every core */
+#define B67_RADIO_20693_ALL_CORES		0xc00
+
 /* The offset of each PLL's block in turn */
 #define for_each_pll(co) \
 	for ((co) = 0; (co) < B67_RADIO_20693_PLLS * B67_RADIO_20693_CORE_STRIDE; \
@@ -63,11 +66,15 @@ const struct b67_radio_20693_bw *b67_radio_20693_bw(u16 chanspec);
 
 void b67_radio_20693_defaults(struct b67_wl *wl);
 void b67_radio_20693_cals(struct b67_wl *wl);
+void b67_radio_20693_pll1_on(struct b67_wl *wl);
+void b67_radio_20693_8a5_pulse(struct b67_wl *wl);
 void b67_radio_20693_pll_tune(struct b67_wl *wl,
 			      const struct b67_radio_20693_chan *rc,
-			      const struct b67_ac_chan_2g *g, unsigned int freq);
-void b67_radio_20693_vcocal(struct b67_wl *wl, u16 *res);
-void b67_radio_20693_lo_on(struct b67_wl *wl, bool init);
+			      const struct b67_ac_chan_2g *g, unsigned int freq,
+			      const struct b67_radio_20693_chan *rc2,
+			      unsigned int freq2, bool width);
+void b67_radio_20693_vcocal(struct b67_wl *wl, unsigned int plls, u16 *res);
+void b67_radio_20693_lo_on(struct b67_wl *wl, bool width, bool split);
 void b67_radio_20693_lpf(struct b67_wl *wl,
 			 const struct b67_radio_20693_bw *rbw,
 			 const struct b67_ac_bw_2g *g, unsigned int mhz);

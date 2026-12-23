@@ -211,6 +211,11 @@ int h_guard(void)
 }
 
 /* main.c's, which the harness does not build */
+void b67_ioctl_maskset(struct bcmn_device *core, u32 mask, u32 set)
+{
+	/* The core's wrapper: outside the window that the captures have */
+}
+
 u32 b67_shm_read32(struct b67_wl *wl, u16 routing, u16 offset)
 {
 	u32 ret;

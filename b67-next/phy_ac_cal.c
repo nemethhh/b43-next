@@ -436,6 +436,23 @@ static void b67_phy_ac_idle_tssi_write(struct b67_wl *wl, unsigned int core,
 }
 
 
+/*
+ * The words measured before, after a switch to 160 MHz and back. The idle
+ * TSSI is not the same at both widths: 0x021b and 0x0287 on core 0 of the
+ * AP-344 (trace T1). The firmware keeps those of 160 MHz at 20, and there its
+ * estimate goes to 0 and the gain up: inference, over the target. With those
+ * of 20 MHz at 160 the estimate is too high, and the power low.
+ */
+void b67_phy_ac_idle_tssi_restore(struct b67_wl *wl, bool w160)
+{
+	const u16 *idle = wl->ac.idle_tssi[w160];
+	unsigned int core;
+
+	for (core = 0; core < B67_PHY_AC_CORES; core++)
+		if (idle[core])
+			b67_phy_ac_idle_tssi_write(wl, core, idle[core]);
+}
+
 /* What every core's RF controls read, before a TSSI is measured */
 static void b67_phy_ac_tssi_regs(struct b67_wl *wl)
 {
@@ -467,13 +484,13 @@ static void b67_phy_ac_tssi_regs(struct b67_wl *wl)
 }
 
 /*
- * The idle TSSI of each RF core into ac->idle_tssi, core 3's receiver on
+ * The idle TSSI of each RF core into idle_tssi[@w160], core 3's receiver on
  * its TSSI meanwhile, then the carrier search on again
  */
-static int b67_phy_ac_tssi(struct b67_wl *wl)
+static int b67_phy_ac_tssi(struct b67_wl *wl, bool w160)
 {
 	const u16 co3 = B67_PHY_AC_RX_TSSI_CORE * B67_PHY_AC_CORE_STRIDE;
-	struct b67_phy_ac *ac = &wl->ac;
+	u16 *idle = wl->ac.idle_tssi[w160];
 	u8 rxchain = b67_phy_ac_rxchain(wl);
 	unsigned int core;
 	u16 rx_tssi, rfseq_cores;
@@ -497,10 +514,10 @@ static int b67_phy_ac_tssi(struct b67_wl *wl)
 	for (core = 0; core < B67_PHY_AC_CORES; core++) {
 		if (!(rxchain & BIT(core)))
 			continue;
-		err = b67_phy_ac_idle_tssi_core(wl, core, &ac->idle_tssi[core]);
+		err = b67_phy_ac_idle_tssi_core(wl, core, &idle[core]);
 		if (err)
 			break;
-		b67_phy_ac_idle_tssi_write(wl, core, ac->idle_tssi[core]);
+		b67_phy_ac_idle_tssi_write(wl, core, idle[core]);
 	}
 
 	b67_phy_write(wl, B67_PHY_AC_RFSEQ_CORES, rfseq_cores);
@@ -520,6 +537,7 @@ static int b67_phy_ac_tssi(struct b67_wl *wl)
  */
 void b67_phy_ac_idle_tssi(struct b67_wl *wl)
 {
+	memset(wl->ac.idle_tssi[1], 0, sizeof(wl->ac.idle_tssi[1]));
 	b67_phy_set(wl, 0x016e, 0x0002);
 	b67_phy_set(wl, 0x016e, 0x0001);
 	b67_phy_set(wl, 0x016e, 0x0010);
@@ -537,7 +555,7 @@ void b67_phy_ac_idle_tssi(struct b67_wl *wl)
 	b67_phy_ac_tbl_unlock(wl);
 	b67_phy_ac_carrier_search(wl, false);
 	b67_phy_ac_reset_cca(wl);
-	b67_phy_ac_tssi(wl);
+	b67_phy_ac_tssi(wl, false);
 	b67_phy_ac_tbl_lock(wl);
 	b67_actab_write_bulk_locked(wl, B67_ACTAB_RFSEQ, 0x000, 16, 16,
 				    b67_actab_07_000);
@@ -2058,7 +2076,7 @@ int b67_phy_ac_calibrate(struct b67_wl *wl)
 	if (!err)
 		b67_phy_ac_rxdc(&r);
 	if (!err)
-		err = b67_phy_ac_tssi(wl);
+		err = b67_phy_ac_tssi(wl, b67_phy_ac_160(wl->ac.chanspec));
 	if (!err) {
 		b67_phy_ac_carrier_search(wl, false);
 		b67_phy_ac_reset_cca(wl);

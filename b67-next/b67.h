@@ -264,6 +264,7 @@ enum {
 #define  B67_BCMA_IOCTL_PHY_BW_80MHZ	0x000000C0	/* 80 MHz bandwidth */
 
 #define B67_BCMA_IOCTL_GMODE		0x00002000	/* G Mode Enable */
+#define B67_IOCTL_BW_160		0x00080000	/* Rev 65: 160 MHz, with 80 in PHY_BW */
 
 /* Generic-Interrupt reasons. */
 #define B67_IRQ_MAC_SUSPENDED		0x00000001
