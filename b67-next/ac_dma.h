@@ -35,6 +35,7 @@ struct b67_ac_sta {
 	bool asleep;			/* In power save, as mac80211 says */
 	struct sk_buff_head held;	/* MPDUs it did not get while asleep */
 	struct ieee80211_key_conf *ptk;	/* Its pairwise key in the core, or NULL */
+	unsigned long rekey;	/* Its data waits till then, in jiffies, or 0 */
 };
 
 static inline bool b67_ac_sta_asleep(struct ieee80211_sta *sta)

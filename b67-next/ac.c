@@ -60,6 +60,7 @@
 #define B67_AC_IRQS		(B67_AC_IRQ_DMA | B67_IRQ_TX_OK | \
 				 B67_IRQ_TBTT_INDI)
 #define B67_AC_GROUP_MAX	128	/* Frames waiting for a DTIM beacon */
+#define B67_AC_REKEY_MS		100	/* The longest wait for a new key */
 #define B67_AC_RX_FIFO_IRQS	0x5	/* FIFOs 0 and 2 */
 
 /*
@@ -109,6 +110,7 @@ struct b67_ac_dev {
 	struct ieee80211_sta *bfee;	/* In slot 0 */
 	struct ieee80211_sta *ps_sta;	/* In object select 7 */
 	struct wiphy_work ps_work;
+	struct wiphy_delayed_work rekey_work;
 	bool up;
 };
 
@@ -471,6 +473,7 @@ static void b67_ac_down(struct b67_wl *wl)
 	wiphy_delayed_work_cancel(wl->hw->wiphy, &m->watchdog);
 	wiphy_delayed_work_cancel(wl->hw->wiphy, &m->beacon);
 	wiphy_work_cancel(wl->hw->wiphy, &m->ps_work);
+	wiphy_delayed_work_cancel(wl->hw->wiphy, &m->rekey_work);
 	b67_ac_irq_off(wl);
 	wiphy_work_cancel(wl->hw->wiphy, &m->group_work);
 	ieee80211_purge_tx_queue(wl->hw, &m->group);
@@ -734,6 +737,68 @@ static int b67_ac_set_power(struct b67_wl *wl)
 	return 0;
 }
 
+/*
+ * A client can count a frame with the old key after it has its new one, and
+ * then drops all frames as replays until the next key (iwlwifi does). So the
+ * last one goes out well before: a station gets no data from message 1 of a
+ * new handshake on, and message 3 waits until its frames have left the FIFOs.
+ */
+static void b67_ac_rekey_start(struct b67_wl *wl, struct ieee80211_sta *sta,
+			       struct sk_buff *skb)
+{
+	struct b67_ac_sta *s = (void *)sta->drv_priv;
+	const u8 *eapol;
+
+	if (!(IEEE80211_SKB_CB(skb)->control.flags &
+	      IEEE80211_TX_CTRL_PORT_CTRL_PROTO) || !READ_ONCE(s->ptk))
+		return;
+	eapol = skb->data + ieee80211_get_hdrlen_from_skb(skb) +
+		IEEE80211_CCMP_HDR_LEN + sizeof(rfc1042_header) + 2;
+	/* An EAPOL-Key frame, its key type pairwise */
+	if (eapol + 7 > skb_tail_pointer(skb) || eapol[1] != 3 ||
+	    !(eapol[6] & BIT(3)))
+		return;
+	WRITE_ONCE(s->rekey,
+		   (jiffies + msecs_to_jiffies(B67_AC_REKEY_MS)) | 1);
+	wiphy_delayed_work_queue(wl->hw->wiphy, &wl->ac_dev->rekey_work, 1);
+}
+
+static bool b67_ac_rekey_wait(struct b67_ac_dev *m, struct ieee80211_txq *txq)
+{
+	const struct b67_ac_sta *s = (void *)txq->sta->drv_priv;
+
+	return READ_ONCE(s->rekey) &&
+	       (txq->ac != IEEE80211_AC_VO ||
+		b67_ac_dma_sta_queued(m->dma, txq->sta));
+}
+
+/* The queues that waited are not in mac80211's schedule any more */
+static void b67_ac_rekey_sta(void *data, struct ieee80211_sta *sta)
+{
+	struct b67_wl *wl = data;
+	struct b67_ac_sta *s = (void *)sta->drv_priv;
+	unsigned int i;
+
+	if (s->rekey && time_after(jiffies, s->rekey))
+		WRITE_ONCE(s->rekey, 0);
+	if (s->rekey)
+		wiphy_delayed_work_queue(wl->hw->wiphy,
+					 &wl->ac_dev->rekey_work, 1);
+	for (i = 0; i < ARRAY_SIZE(sta->txq); i++)
+		if (sta->txq[i])
+			ieee80211_schedule_txq(wl->hw, sta->txq[i]);
+}
+
+static void b67_ac_rekey_work(struct wiphy *wiphy, struct wiphy_work *work)
+{
+	struct ieee80211_hw *hw = wiphy_to_ieee80211_hw(wiphy);
+	unsigned int ac;
+
+	ieee80211_iterate_stations_mtx(hw, b67_ac_rekey_sta, hw->priv);
+	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
+		b67_ac_tx_pull(hw->priv, ac);
+}
+
 static void b67_ac_op_tx(struct ieee80211_hw *hw,
 			 struct ieee80211_tx_control *control,
 			 struct sk_buff *skb)
@@ -748,6 +813,8 @@ static void b67_ac_op_tx(struct ieee80211_hw *hw,
 			ieee80211_free_txskb(hw, skb);
 		return;
 	}
+	if (control->sta)
+		b67_ac_rekey_start(wl, control->sta, skb);
 	if (!m->up || b67_ac_dma_tx(m->dma, control->sta, skb, false))
 		ieee80211_free_txskb(hw, skb);
 }
@@ -774,6 +841,8 @@ void b67_ac_tx_pull(struct b67_wl *wl, u8 ac)
 		 * back. mac80211 schedules it again after the wake-up call.
 		 */
 		if (txq->sta && b67_ac_sta_asleep(txq->sta))
+			continue;
+		if (txq->sta && b67_ac_rekey_wait(m, txq))
 			continue;
 		control.sta = txq->sta;
 		while (b67_ac_dma_queued(m->dma, ac) < B67_AC_TX_INFLIGHT &&
@@ -1129,6 +1198,8 @@ static int b67_ac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 				       -EOPNOTSUPP;
 		if (!err && ptk)
 			WRITE_ONCE(s->ptk, key);
+		if (ptk)
+			WRITE_ONCE(s->rekey, 0);
 		return err;
 	}
 	if (wl->ac_dev->up)
@@ -1526,6 +1597,7 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	skb_queue_head_init(&wl->ac_dev->group);
 	wiphy_work_init(&wl->ac_dev->group_work, b67_ac_group_work);
 	wiphy_work_init(&wl->ac_dev->ps_work, b67_ac_ps_work);
+	wiphy_delayed_work_init(&wl->ac_dev->rekey_work, b67_ac_rekey_work);
 	mutex_init(&wl->ac_dev->service);
 	err = b67_ac_of_addr(core, wl->addr);
 	if (err == -EPROBE_DEFER)
