@@ -904,6 +904,53 @@ static void b67_ac_op_sta_notify(struct ieee80211_hw *hw,
 	b67_ac_ps_kick(wl);
 }
 
+/*
+ * The answer to a PS-Poll: one frame. A held one is older than those of the TX
+ * queue. mac80211 takes the next PS-Poll after the answer's TX status, or
+ * after ieee80211_sta_eosp(). Not IEEE80211_TX_CTL_NO_PS_BUFFER: mac80211
+ * would free a lost answer with it.
+ */
+static void b67_ac_op_release_buffered_frames(struct ieee80211_hw *hw,
+					      struct ieee80211_sta *sta,
+					      u16 tids, int n_frames,
+					      enum ieee80211_frame_release_type reason,
+					      bool more_data)
+{
+	struct b67_ac_sta *s = (void *)sta->drv_priv;
+	struct b67_wl *wl = hw->priv;
+	struct b67_ac_dev *m = wl->ac_dev;
+	const struct ieee80211_key_conf *key;
+	const u8 tid = __ffs(tids);
+	struct ieee80211_tx_info *info;
+	struct ieee80211_hdr *hdr;
+	unsigned long depth;
+	struct sk_buff *skb;
+	bool held;
+
+	skb = b67_ac_dma_held(sta, tid, &held);
+	if (!held)
+		ieee80211_sta_set_buffered(sta, tid, false);
+	if (!skb)
+		skb = ieee80211_tx_dequeue(hw, sta->txq[tid]);
+	if (!skb) {
+		ieee80211_sta_eosp(sta);
+		return;
+	}
+	info = IEEE80211_SKB_CB(skb);
+	info->flags |= IEEE80211_TX_STATUS_EOSP | IEEE80211_TX_CTL_REQ_TX_STATUS;
+	hdr = (void *)skb->data;
+	ieee80211_txq_get_depth(sta->txq[tid], &depth, NULL);
+	if (more_data || held || depth)
+		hdr->frame_control |= cpu_to_le16(IEEE80211_FCTL_MOREDATA);
+	/* Not with a key that mac80211 has replaced, as b67_ac_dma_awake() */
+	key = info->control.hw_key;
+	if (!m->up || (key && key != READ_ONCE(s->ptk)) ||
+	    b67_ac_dma_tx(m->dma, sta, skb, false)) {
+		ieee80211_free_txskb(hw, skb);
+		ieee80211_sta_eosp(sta);
+	}
+}
+
 /* In any context. The TIM of the next beacon */
 static int b67_ac_op_set_tim(struct ieee80211_hw *hw,
 			     struct ieee80211_sta *sta, bool set)
@@ -1011,6 +1058,7 @@ static const struct ieee80211_ops b67_ac_ops = {
 	.ampdu_action		= b67_ac_op_ampdu_action,
 	.sta_state		= b67_ac_op_sta_state,
 	.sta_notify		= b67_ac_op_sta_notify,
+	.release_buffered_frames = b67_ac_op_release_buffered_frames,
 };
 
 /* A VHT MCS map of MCS 0 to 9 for streams 1 to @nss, and none above */

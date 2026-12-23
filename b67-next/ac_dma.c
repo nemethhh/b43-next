@@ -1115,6 +1115,32 @@ unsigned int b67_ac_dma_queued(struct b67_ac_dma *d, u8 ac)
 	return len;
 }
 
+/*
+ * The oldest frame of TID @tid that waits for @sta's wake-up, for a PS-Poll,
+ * and whether there are @more
+ */
+struct sk_buff *b67_ac_dma_held(struct ieee80211_sta *sta, u8 tid, bool *more)
+{
+	struct b67_ac_sta *s = (void *)sta->drv_priv;
+	struct sk_buff *skb, *first = NULL;
+
+	*more = false;
+	spin_lock_bh(&s->held.lock);
+	skb_queue_walk(&s->held, skb) {
+		if ((skb->priority & IEEE80211_QOS_CTL_TID_MASK) != tid)
+			continue;
+		if (first) {
+			*more = true;
+			break;
+		}
+		first = skb;
+	}
+	if (first)
+		__skb_unlink(first, &s->held);
+	spin_unlock_bh(&s->held.lock);
+	return first;
+}
+
 bool b67_ac_dma_group_empty(struct b67_ac_dma *d)
 {
 	const struct b67_ac_txq *q = &d->txq[B67_AC_TX_GROUP];
@@ -1126,10 +1152,14 @@ bool b67_ac_dma_group_empty(struct b67_ac_dma *d)
 	return empty;
 }
 
-/* Whether a frame to @sta is in a FIFO of the access categories */
+/*
+ * Whether a frame to @sta is in a FIFO of the access categories. Not one that
+ * answers a PS-Poll: select 7 would suppress it.
+ */
 bool b67_ac_dma_sta_queued(struct b67_ac_dma *d, struct ieee80211_sta *sta)
 {
 	const unsigned int txh = B67_AC_TOE_LEN + B67_AC_TXH_LEN;
+	const struct ieee80211_tx_info *info;
 	const struct ieee80211_hdr *hdr;
 	const struct b67_ac_txq *q;
 	unsigned int fifo, slot;
@@ -1143,7 +1173,9 @@ bool b67_ac_dma_sta_queued(struct b67_ac_dma *d, struct ieee80211_sta *sta)
 			if (!q->skb[slot])
 				continue;
 			hdr = (const void *)(q->skb[slot]->data + txh);
-			queued = ether_addr_equal(hdr->addr1, sta->addr);
+			info = IEEE80211_SKB_CB(q->skb[slot]);
+			queued = ether_addr_equal(hdr->addr1, sta->addr) &&
+				 !(info->flags & IEEE80211_TX_STATUS_EOSP);
 		}
 	}
 	spin_unlock_bh(&d->lock);
@@ -1252,28 +1284,43 @@ static void b67_ac_tx_ampdu_retry(struct b67_ac_dma *d,
  * that the microcode suppressed (object select 7, ac.c) and those that it sent
  * without an answer. They wait in the station's queue for its wake-up, as the
  * chip's firmware keeps them (trace I): no retry, no block ack request.
- * Not one that answers a PS-Poll: mac80211 waits for its status.
+ * One that b67_ac_op_release_buffered_frames() sent is the oldest and goes first
+ * again. Not mac80211's own answer to a PS-Poll: it waits for the status.
  */
 static void b67_ac_tx_hold(struct ieee80211_sta *sta,
 			   struct sk_buff_head *done, const u32 *w, bool ampdu)
 {
 	struct b67_ac_sta *s = (void *)sta->drv_priv;
+	struct ieee80211_tx_info *info;
 	struct ieee80211_hdr *hdr;
 	struct sk_buff *skb, *tmp;
 
 	skb_queue_walk_safe(done, skb, tmp) {
+		info = IEEE80211_SKB_CB(skb);
 		hdr = (void *)skb->data;
 		if ((ampdu ? b67_ac_txs_mpdu_acked(w, skb) :
 			     w[0] & B67_AC_TXS_ACKED) ||
 		    !ieee80211_is_data_present(hdr->frame_control) ||
-		    IEEE80211_SKB_CB(skb)->flags &
+		    info->flags &
 		    (IEEE80211_TX_CTL_NO_ACK | IEEE80211_TX_CTL_NO_PS_BUFFER))
 			continue;
 		/* It may have got the frame, and without a block ack window */
 		if (!ampdu)
 			hdr->frame_control |= cpu_to_le16(IEEE80211_FCTL_RETRY);
 		__skb_unlink(skb, done);
-		skb_queue_tail(&s->held, skb);
+		if (info->flags & IEEE80211_TX_STATUS_EOSP) {
+			info->flags &= ~IEEE80211_TX_STATUS_EOSP;
+			hdr->frame_control &=
+				~cpu_to_le16(IEEE80211_FCTL_MOREDATA);
+			skb_queue_head(&s->held, skb);
+			ieee80211_sta_eosp(sta);
+		} else {
+			skb_queue_tail(&s->held, skb);
+		}
+		/* For the TIM, and so that its PS-Polls come to the driver */
+		ieee80211_sta_set_buffered(sta,
+					   skb->priority & IEEE80211_QOS_CTL_TID_MASK,
+					   true);
 	}
 }
 

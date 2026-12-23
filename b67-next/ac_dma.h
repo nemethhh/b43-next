@@ -50,6 +50,7 @@ void b67_ac_dma_stop(struct b67_ac_dma *d);
 int b67_ac_dma_tx(struct b67_ac_dma *d, struct ieee80211_sta *sta,
 		  struct sk_buff *skb, bool group);
 unsigned int b67_ac_dma_queued(struct b67_ac_dma *d, u8 ac);
+struct sk_buff *b67_ac_dma_held(struct ieee80211_sta *sta, u8 tid, bool *more);
 bool b67_ac_dma_group_empty(struct b67_ac_dma *d);
 bool b67_ac_dma_sta_queued(struct b67_ac_dma *d, struct ieee80211_sta *sta);
 void b67_ac_dma_awake(struct b67_ac_dma *d, struct ieee80211_sta *sta);
