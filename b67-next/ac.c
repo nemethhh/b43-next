@@ -46,6 +46,7 @@
 #define B67_AC_HOLD		(60 * HZ)	/* Before the next one */
 #define B67_AC_CALM		(300 * HZ)	/* The end of a row */
 #define B67_AC_STALL_TICKS	5	/* In a row without a TX status */
+#define B67_AC_STALL_RESTART	10	/* Of them: the longest seen was 0.23 s */
 #define B67_AC_IRQ_PHY_TXERR	0x00000800	/* As b43's */
 #define B67_AC_BEACON_MS	10	/* Until a template is free */
 #define B67_AC_POWER_MAX	17	/* dBm, not tested above */
@@ -506,8 +507,11 @@ static void b67_ac_count_asleep(void *data, struct ieee80211_sta *sta)
 	*n += b67_ac_sta_asleep(sta);
 }
 
-/* A TX stall: counted once, with what may tell its cause */
-static void b67_ac_tx_watch(struct b67_wl *wl)
+/*
+ * A TX stall: counted once, with what may tell its cause. Returns whether it
+ * lasts so long that only a restart helps.
+ */
+static bool b67_ac_tx_watch(struct b67_wl *wl)
 {
 	/* Three lines a minute */
 	static DEFINE_RATELIMIT_STATE(rs, 60 * HZ, 3);
@@ -519,16 +523,17 @@ static void b67_ac_tx_watch(struct b67_wl *wl)
 
 	b67_ac_dma_stall(m->dma, beacons, &s);
 	if (s.ticks != B67_AC_STALL_TICKS)
-		return;
+		return s.ticks >= B67_AC_STALL_RESTART;
 	m->stalls++;
 	if (!__ratelimit(&rs))
-		return;
+		return false;
 	ieee80211_iterate_stations_mtx(wl->hw, b67_ac_count_asleep, &asleep);
 	dev_err(&wl->core->dev, "TX stall %u: FIFO %u without a TX status for %u s, head %u, tail %u (frame control 0x%04x), AQM at %u; interrupt reason 0x%08x, MACCTL 0x%08x, state 0x%04x; %u stations asleep, select 7 %s\n",
 		m->stalls, s.fifo, s.ticks, s.head, s.tail, s.fc, s.aqm,
 		b67_read32(wl, B67_MMIO_GEN_IRQ_REASON),
 		b67_read32(wl, B67_MMIO_MACCTL), wl->state, asleep,
 		m->ps_sta ? "on" : "off");
+	return false;
 }
 
 /*
@@ -586,17 +591,18 @@ static void b67_ac_watchdog(struct wiphy *wiphy, struct wiphy_work *work)
 					    watchdog.work);
 	struct ieee80211_hw *hw = wiphy_to_ieee80211_hw(wiphy);
 	struct b67_wl *wl = hw->priv;
+	bool stalled;
 
 	if (!m->up)
 		return;
 	if (++m->ticks % B67_AC_TEMP_TICKS == 0)
 		b67_ac_tempsense(wl);
 	b67_ac_irq_missed(wl);
-	b67_ac_tx_watch(wl);
-	if (b67_ac_hung(wl) && b67_ac_restart_due(wl)) {
-		dev_err(&wl->core->dev, "restart: interrupt reason 0x%08x, state 0x%04x, PHY TX errors for %u s\n",
+	stalled = b67_ac_tx_watch(wl);
+	if ((b67_ac_hung(wl) || stalled) && b67_ac_restart_due(wl)) {
+		dev_err(&wl->core->dev, "restart: interrupt reason 0x%08x, state 0x%04x, PHY TX errors for %u s%s\n",
 			b67_read32(wl, B67_MMIO_GEN_IRQ_REASON), wl->state,
-			m->txerr_ticks);
+			m->txerr_ticks, stalled ? ", TX stall" : "");
 		/* mac80211's start comes after this work, with the rest of it */
 		ieee80211_restart_hw(hw);
 		b67_ac_down(wl);
