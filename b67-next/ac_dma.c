@@ -215,6 +215,9 @@ struct b67_ac_txq {
 	dma_addr_t map[B67_AC_DESCS];
 	unsigned int head;		/* The next slot to post */
 	unsigned int tail;		/* The oldest without its TX status */
+	unsigned int done;		/* Slots that the tail has left */
+	unsigned int seen;		/* Of them, at the watchdog's last tick */
+	unsigned int stuck;		/* Its ticks in a row with the same tail */
 	struct b67_ac_run run;
 };
 
@@ -1448,8 +1451,10 @@ static void b67_ac_tx_done(struct b67_ac_dma *d, unsigned int fifo,
 		__skb_queue_tail(&done, skb);
 		slot = (slot + 1) % B67_AC_DESCS;
 	}
-	while (q->tail != q->head && !q->skb[q->tail])
+	while (q->tail != q->head && !q->skb[q->tail]) {
 		q->tail = (q->tail + 1) % B67_AC_DESCS;
+		q->done++;
+	}
 	spin_unlock_bh(&d->lock);
 
 	skb = skb_peek(&done);
@@ -1784,6 +1789,54 @@ bool b67_ac_dma_pending(struct b67_ac_dma *d)
 		tx |= d->txq[f].head != d->txq[f].tail;
 	spin_unlock_bh(&d->lock);
 	return tx;
+}
+
+/*
+ * At each tick of the watchdog: the FIFO whose oldest frame has waited for its
+ * TX status for the most ticks. Not counted: a FIFO while one of a higher
+ * access category is busy, which may take all the airtime, and without
+ * @beacons the group FIFO, whose frames go out after one.
+ */
+void b67_ac_dma_stall(struct b67_ac_dma *d, bool beacons,
+		      struct b67_ac_stall *s)
+{
+	bool higher = false;
+	struct b67_ac_txq *q;
+	unsigned int f;
+
+	memset(s, 0, sizeof(*s));
+	spin_lock_bh(&d->lock);
+	for (f = B67_AC_TXQS; f--;) {
+		const bool may_wait = f == B67_AC_TX_GROUP ? !beacons : higher;
+		bool waits, moved;
+
+		q = &d->txq[f];
+		waits = q->head != q->tail;
+		moved = q->done != q->seen;
+		q->seen = q->done;
+		if (waits && !moved && !may_wait)
+			q->stuck++;
+		else
+			q->stuck = 0;
+		if (f != B67_AC_TX_GROUP && waits && moved)
+			higher = true;
+		if (q->stuck > s->ticks) {
+			s->ticks = q->stuck;
+			s->fifo = f;
+		}
+	}
+	if (s->ticks) {
+		q = &d->txq[s->fifo];
+		s->head = q->head;
+		s->tail = q->tail;
+		s->fc = get_unaligned_le16(q->skb[q->tail]->data +
+					   B67_AC_TOE_LEN + B67_AC_TXH_LEN);
+		b67_write32(d->wl, B67_MMIO_INDQSEL, s->fifo);
+		s->aqm = ((b67_read32(d->wl, B67_MMIO_AQM + B67_DMA64_TXSTATUS) -
+			   lower_32_bits(b67_ac_desc_bus(d, B67_AC_RING_AQM(s->fifo), 0))) &
+			  B67_AC_RXSTAT_CD) / sizeof(struct b67_dmadesc64);
+	}
+	spin_unlock_bh(&d->lock);
 }
 
 /*

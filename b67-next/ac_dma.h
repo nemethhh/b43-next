@@ -42,6 +42,16 @@ static inline bool b67_ac_sta_asleep(struct ieee80211_sta *sta)
 	return READ_ONCE(((struct b67_ac_sta *)sta->drv_priv)->asleep);
 }
 
+/* The FIFO that has waited longest for a TX status, as the watchdog saw it */
+struct b67_ac_stall {
+	unsigned int ticks;		/* Of the watchdog, 0 if none waits */
+	unsigned int fifo;
+	unsigned int head;
+	unsigned int tail;
+	unsigned int aqm;		/* The slot its AQM engine is at */
+	u16 fc;				/* Of the oldest frame */
+};
+
 struct b67_ac_dma *b67_ac_dma_alloc(struct b67_wl *wl);
 void b67_ac_dma_free(struct b67_ac_dma *d);
 int b67_ac_dma_start(struct b67_ac_dma *d, struct b67_lmac_rings *rings);
@@ -57,6 +67,8 @@ void b67_ac_dma_awake(struct b67_ac_dma *d, struct ieee80211_sta *sta);
 void b67_ac_dma_txstatus(struct b67_ac_dma *d);
 void b67_ac_dma_rx(struct b67_ac_dma *d);
 bool b67_ac_dma_pending(struct b67_ac_dma *d);
+void b67_ac_dma_stall(struct b67_ac_dma *d, bool beacons,
+		      struct b67_ac_stall *s);
 void b67_ac_dma_debugfs(struct b67_ac_dma *d, struct dentry *dir);
 
 #endif /* B67_AC_DMA_H_ */

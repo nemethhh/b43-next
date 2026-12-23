@@ -16,9 +16,11 @@
  * core of a chip whose own CPU takes it otherwise.
  */
 
+#include <linux/debugfs.h>
 #include <linux/etherdevice.h>
 #include <linux/interrupt.h>
 #include <linux/of_net.h>
+#include <linux/ratelimit.h>
 #include <linux/slab.h>
 #include <linux/unaligned.h>
 #include <net/mac80211.h>
@@ -38,6 +40,7 @@
 #define B67_AC_WATCHDOG_MS	1000
 #define B67_AC_TEMP_TICKS	10
 #define B67_AC_TXERR_TICKS	5	/* In a row with PHY TX errors */
+#define B67_AC_STALL_TICKS	5	/* In a row without a TX status */
 #define B67_AC_IRQ_PHY_TXERR	0x00000800	/* As b43's */
 #define B67_AC_BEACON_MS	10	/* Until a template is free */
 #define B67_AC_POWER_MAX	17	/* dBm, not tested above */
@@ -72,6 +75,7 @@ struct b67_ac_dev {
 	struct wiphy_delayed_work watchdog;
 	unsigned int ticks;
 	unsigned int txerr_ticks;
+	u32 stalls;		/* Of the TX, since the probe */
 	u32 temp[4];		/* b67_phy_ac_tempsense()'s, the last */
 	struct ieee80211_supported_band band_2g;
 	struct ieee80211_supported_band band_5g;
@@ -482,6 +486,38 @@ static void b67_ac_irq_missed(struct b67_wl *wl)
 	m->irqs_seen = irqs;
 }
 
+static void b67_ac_count_asleep(void *data, struct ieee80211_sta *sta)
+{
+	unsigned int *n = data;
+
+	*n += b67_ac_sta_asleep(sta);
+}
+
+/* A TX stall: counted once, with what may tell its cause */
+static void b67_ac_tx_watch(struct b67_wl *wl)
+{
+	/* Three lines a minute */
+	static DEFINE_RATELIMIT_STATE(rs, 60 * HZ, 3);
+	struct b67_ac_dev *m = wl->ac_dev;
+	/* The wait for a beacon is well under B67_AC_STALL_TICKS */
+	const bool beacons = m->ap && m->ap->bss_conf.beacon_int <= 1000;
+	unsigned int asleep = 0;
+	struct b67_ac_stall s;
+
+	b67_ac_dma_stall(m->dma, beacons, &s);
+	if (s.ticks != B67_AC_STALL_TICKS)
+		return;
+	m->stalls++;
+	if (!__ratelimit(&rs))
+		return;
+	ieee80211_iterate_stations_mtx(wl->hw, b67_ac_count_asleep, &asleep);
+	dev_err(&wl->core->dev, "TX stall %u: FIFO %u without a TX status for %u s, head %u, tail %u (frame control 0x%04x), AQM at %u; interrupt reason 0x%08x, MACCTL 0x%08x, state 0x%04x; %u stations asleep, select 7 %s\n",
+		m->stalls, s.fifo, s.ticks, s.head, s.tail, s.fc, s.aqm,
+		b67_read32(wl, B67_MMIO_GEN_IRQ_REASON),
+		b67_read32(wl, B67_MMIO_MACCTL), wl->state, asleep,
+		m->ps_sta ? "on" : "off");
+}
+
 /*
  * Whether only a new up helps: the main PSM's watchdog (as on rev 130), PHY
  * TX errors that do not end, or an operation that failed and left the MAC
@@ -515,6 +551,7 @@ static void b67_ac_watchdog(struct wiphy *wiphy, struct wiphy_work *work)
 	if (++m->ticks % B67_AC_TEMP_TICKS == 0)
 		b67_ac_tempsense(wl);
 	b67_ac_irq_missed(wl);
+	b67_ac_tx_watch(wl);
 	if (b67_ac_hung(wl)) {
 		dev_err(&wl->core->dev, "restart: interrupt reason 0x%08x, state 0x%04x, PHY TX errors for %u s\n",
 			b67_read32(wl, B67_MMIO_GEN_IRQ_REASON), wl->state,
@@ -1463,6 +1500,8 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	if (err)
 		goto err_fw;
 	b67_ac_dma_debugfs(wl->ac_dev->dma, hw->wiphy->debugfsdir);
+	debugfs_create_u32("b67_tx_stalls", 0400, hw->wiphy->debugfsdir,
+			   &wl->ac_dev->stalls);
 	dev_info(&core->dev, "BCM4366c0, rev 65: %s\n",
 		 b67_chanspec_2g(wl->chanspec) ? "2.4 GHz" : "5 GHz");
 	return 0;
