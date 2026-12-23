@@ -225,18 +225,49 @@ static const struct b43_radar_pulse *b43_radar_hist(const struct b43_radar *r,
 }
 
 /*
+ * Whether the chip's own values count for a type: ETSI 1, 2, 3, 5 and 6, the
+ * types tested with them. Not ETSI 4: its 20-30 us are also the length of an
+ * ACK or CTS frame, and a row of 28 us frames was reported as it at 60 %.
+ */
+static bool b43_radar_chip_type(const struct b43_radar_type *t)
+{
+	return t->region == B43_RADAR_ETSI && t->wmin == B43_RADAR_MIN_WIDTH;
+}
+
+/* The shortest pulse, and that of a type that has no lower bound of its own. */
+static u16 b43_radar_min_width(const struct b43_radar *r)
+{
+	return r->min_width ? : B43_RADAR_MIN_WIDTH;
+}
+
+static u16 b43_radar_wmin(const struct b43_radar *r,
+			  const struct b43_radar_type *t)
+{
+	return b43_radar_chip_type(t) ? b43_radar_min_width(r) : t->wmin;
+}
+
+static unsigned int b43_radar_need(const struct b43_radar *r,
+				   const struct b43_radar_type *t)
+{
+	if (!r->need_pct || !b43_radar_chip_type(t))
+		return t->need;
+	return DIV_ROUND_UP(t->need * r->need_pct, 100);
+}
+
+/*
  * Whether pulse q belongs on a train of type t that ends in p: its width
  * fits the type and is p's, within what the FIFO varies on one radar. A
  * 1 us pulse reads 1.2-2.0 us, and the wider of the two FIFOs' entries is
  * kept: 1.2 us is 6 units.
  */
-static bool b43_radar_fits(const struct b43_radar_type *t,
+static bool b43_radar_fits(const struct b43_radar *r,
+			   const struct b43_radar_type *t,
 			   const struct b43_radar_pulse *p,
 			   const struct b43_radar_pulse *q)
 {
 	u16 d = abs_diff(q->width, p->width);
 
-	return q->width >= t->wmin && q->width <= t->wmax &&
+	return q->width >= b43_radar_wmin(r, t) && q->width <= t->wmax &&
 	       d <= 6 + p->width / 8;
 }
 
@@ -262,10 +293,10 @@ static unsigned int b43_radar_train(const struct b43_radar *r,
 		off = abs_diff(d, k * pri);
 		if (off > B43_RADAR_TOL + k * B43_RADAR_TOL_STEP)
 			continue;
-		if (!b43_radar_fits(t, p, q))
+		if (!b43_radar_fits(r, t, p, q))
 			continue;
 		last = k;
-		if (++count >= t->need)
+		if (++count >= b43_radar_need(r, t))
 			break;
 	}
 	return count;
@@ -280,7 +311,7 @@ static bool b43_radar_type_seen(const struct b43_radar *r,
 	u32 hi = B43_RADAR_US(t->pri_max) + B43_RADAR_TOL;
 	unsigned int j;
 
-	if (p->width < t->wmin || p->width > t->wmax)
+	if (p->width < b43_radar_wmin(r, t) || p->width > t->wmax)
 		return false;
 	for (j = 1; j < r->n; j++) {
 		const struct b43_radar_pulse *q = b43_radar_hist(r, j);
@@ -288,9 +319,10 @@ static bool b43_radar_type_seen(const struct b43_radar *r,
 
 		if (pri > hi)
 			break;
-		if (pri < lo || !b43_radar_fits(t, p, q))
+		if (pri < lo || !b43_radar_fits(r, t, p, q))
 			continue;
-		if (b43_radar_train(r, t, pri) >= t->need)
+		if (b43_radar_train(r, t, pri) >=
+		    b43_radar_need(r, t))
 			return true;
 	}
 	return false;
@@ -364,7 +396,7 @@ b43_radar_add(struct b43_radar *r, const struct b43_radar_pulse *p)
 {
 	unsigned int i;
 
-	if (p->width < B43_RADAR_MIN_WIDTH || !p->coherent)
+	if (p->width < b43_radar_min_width(r) || !p->coherent)
 		return NULL;
 	if (r->region != B43_RADAR_ETSI && b43_radar_long(r, p))
 		return &b43_radar_fcc5;

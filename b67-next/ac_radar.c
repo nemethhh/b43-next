@@ -360,6 +360,9 @@ struct b67_ac_radar *b67_ac_radar_alloc(struct b67_wl *wl)
 	r->wl = wl;
 	wiphy_delayed_work_init(&r->poll, b67_ac_radar_work);
 	b43_radar_reset(&r->match);
+	/* A 0.5 us pulse reads 0.4 us or more; pulses go missing under load */
+	r->match.min_width = 2;
+	r->match.need_pct = 60;
 	return r;
 }
 

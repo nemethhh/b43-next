@@ -76,6 +76,14 @@ struct b43_radar {
 	/* log2 of 80 MHz over the channel's width: 0, 1 or 2. */
 	unsigned int shift;
 	enum b43_radar_region region;
+	/*
+	 * For a chip with other widths or more lost pulses than the BCM4360,
+	 * 0 for its values: the shortest width in 0.2 us units, and the share
+	 * of a type's pulse count that reports it, in %. Only for the types
+	 * tested with them, see b43_radar_chip_type().
+	 */
+	unsigned int min_width;
+	unsigned int need_pct;
 	/* One poll's entries of each FIFO, decoded. */
 	struct b43_radar_pulse fifo[2][B43_RADAR_FIFO_PULSES];
 	unsigned int nfifo[2];
