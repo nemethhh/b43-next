@@ -416,6 +416,8 @@ static int b67_ac_up(struct b67_wl *wl)
 	/* As a switch. The microcode refuses frames for another chanspec */
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_CHAN, wl->chanspec);
 	err = b67_phy_ac_init_chanspec(wl, wl->chanspec);
+	if (!err && b67_phy_ac_160(wl->chanspec))
+		err = b67_phy_ac_idle_tssi_160(wl);
 	if (err)
 		goto fail;
 	wl->ac.chanspec = wl->chanspec;
@@ -827,6 +829,8 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 		if (READ_ONCE(wl->ac_dev->irq_on))
 			b67_write32(wl, B67_MMIO_GEN_IRQ_MASK, B67_AC_IRQS);
 	}
+	if (!err && b67_phy_ac_160(chanspec))
+		err = b67_phy_ac_idle_tssi_160(wl);
 	if (!err) {
 		wl->ac.chanspec = chanspec;
 		b67_phy_ac_set_power(wl, wl->hw->conf.power_level);

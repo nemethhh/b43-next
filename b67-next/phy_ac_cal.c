@@ -484,14 +484,15 @@ static void b67_phy_ac_tssi_regs(struct b67_wl *wl)
 }
 
 /*
- * The idle TSSI of each RF core into idle_tssi[@w160], core 3's receiver on
- * its TSSI meanwhile, then the carrier search on again
+ * The idle TSSI of the RF cores @cores into idle_tssi[@w160], core 3's
+ * receiver on its TSSI meanwhile, then the carrier search on again. Only
+ * @cores go from receive to transmit: with rxchain 0xb the firmware leaves
+ * core 2 out in the same way (router-batch1 R4).
  */
-static int b67_phy_ac_tssi(struct b67_wl *wl, bool w160)
+static int b67_phy_ac_tssi(struct b67_wl *wl, bool w160, u8 cores)
 {
 	const u16 co3 = B67_PHY_AC_RX_TSSI_CORE * B67_PHY_AC_CORE_STRIDE;
 	u16 *idle = wl->ac.idle_tssi[w160];
-	u8 rxchain = b67_phy_ac_rxchain(wl);
 	unsigned int core;
 	u16 rx_tssi, rfseq_cores;
 	int err = 0;
@@ -507,12 +508,12 @@ static int b67_phy_ac_tssi(struct b67_wl *wl, bool w160)
 	b67_phy_set(wl, 0x0722 + co3, 0x0002);
 	b67_phy_set(wl, 0x0722 + co3, 0x0008);
 	rfseq_cores = b67_phy_read(wl, B67_PHY_AC_RFSEQ_CORES);
-	/* rxchain in bits 3:0, then 15:12: 0xffbf, 0xffbb, 0xbfbb in R4 */
-	b67_phy_rmw(wl, B67_PHY_AC_RFSEQ_CORES, 0x000f, rxchain);
-	b67_phy_rmw(wl, B67_PHY_AC_RFSEQ_CORES, 0xf000, rxchain << 12);
+	/* The cores in bits 3:0, then 15:12: 0xffbf, 0xffbb, 0xbfbb in R4 */
+	b67_phy_rmw(wl, B67_PHY_AC_RFSEQ_CORES, 0x000f, cores);
+	b67_phy_rmw(wl, B67_PHY_AC_RFSEQ_CORES, 0xf000, cores << 12);
 
 	for (core = 0; core < B67_PHY_AC_CORES; core++) {
-		if (!(rxchain & BIT(core)))
+		if (!(cores & BIT(core)))
 			continue;
 		err = b67_phy_ac_idle_tssi_core(wl, core, &idle[core]);
 		if (err)
@@ -530,19 +531,11 @@ static int b67_phy_ac_tssi(struct b67_wl *wl, bool w160)
 	return err;
 }
 
-/*
- * The idle TSSI of each RF core, which an init measures after the
- * chanspec, with the TX calibration's RF sequences and the carrier search
- * off
- */
-void b67_phy_ac_idle_tssi(struct b67_wl *wl)
+/* With the TX calibration's RF sequences and the carrier search off */
+static int b67_phy_ac_tssi_seq(struct b67_wl *wl, bool w160, u8 cores)
 {
-	memset(wl->ac.idle_tssi[1], 0, sizeof(wl->ac.idle_tssi[1]));
-	b67_phy_set(wl, 0x016e, 0x0002);
-	b67_phy_set(wl, 0x016e, 0x0001);
-	b67_phy_set(wl, 0x016e, 0x0010);
-	b67_phy_write(wl, 0x016f, 0x07d0);
-	b67_phy_write(wl, 0x0170, 0x07d0);
+	int err;
+
 	b67_phy_ac_tbl_lock(wl);
 	b67_actab_write_bulk_locked(wl, B67_ACTAB_RFSEQ, 0x000, 16,
 				    ARRAY_SIZE(b67_phy_ac_cal_rfseq_cmd),
@@ -555,7 +548,7 @@ void b67_phy_ac_idle_tssi(struct b67_wl *wl)
 	b67_phy_ac_tbl_unlock(wl);
 	b67_phy_ac_carrier_search(wl, false);
 	b67_phy_ac_reset_cca(wl);
-	b67_phy_ac_tssi(wl, false);
+	err = b67_phy_ac_tssi(wl, w160, cores);
 	b67_phy_ac_tbl_lock(wl);
 	b67_actab_write_bulk_locked(wl, B67_ACTAB_RFSEQ, 0x000, 16, 16,
 				    b67_actab_07_000);
@@ -564,6 +557,35 @@ void b67_phy_ac_idle_tssi(struct b67_wl *wl)
 	b67_actab_write_bulk_locked(wl, B67_ACTAB_RFSEQ, 0x070, 16, 16,
 				    b67_actab_07_070);
 	b67_phy_ac_tbl_unlock(wl);
+	return err;
+}
+
+/* The idle TSSI of each RF core, which an init measures after the chanspec */
+void b67_phy_ac_idle_tssi(struct b67_wl *wl)
+{
+	memset(wl->ac.idle_tssi[1], 0, sizeof(wl->ac.idle_tssi[1]));
+	b67_phy_set(wl, 0x016e, 0x0002);
+	b67_phy_set(wl, 0x016e, 0x0001);
+	b67_phy_set(wl, 0x016e, 0x0010);
+	b67_phy_write(wl, 0x016f, 0x07d0);
+	b67_phy_write(wl, 0x0170, 0x07d0);
+	b67_phy_ac_tssi_seq(wl, false, b67_phy_ac_rxchain(wl));
+}
+
+/*
+ * The idle TSSI of RF cores 0 and 1 at 160 MHz, once after an init. They are
+ * on the lower 80 MHz (36 to 48), and alone send the frames before the
+ * calibration at 160 MHz, which waits for the AP's leave. With the words of
+ * 20 MHz the estimate without any output is 32 to 43 on the AP-344 (trace
+ * T1), over the lowest target of 8, so the loop can only lower the gain. The
+ * firmware calibrates before it authenticates.
+ */
+int b67_phy_ac_idle_tssi_160(struct b67_wl *wl)
+{
+	B67_REQUIRE_RET(wl, B67_STATE_UCODE, B67_STATE_MAC_EN, -EIO);
+	if (wl->ac.idle_tssi[1][0])
+		return 0;
+	return b67_phy_ac_tssi_seq(wl, true, b67_phy_ac_rxchain(wl) & 0x3);
 }
 
 /* The radio's registers of an RF core that the TX calibration changes */
@@ -2094,7 +2116,8 @@ int b67_phy_ac_calibrate(struct b67_wl *wl)
 	if (!err)
 		b67_phy_ac_rxdc(&r);
 	if (!err)
-		err = b67_phy_ac_tssi(wl, b67_phy_ac_160(wl->ac.chanspec));
+		err = b67_phy_ac_tssi(wl, b67_phy_ac_160(wl->ac.chanspec),
+				      b67_phy_ac_rxchain(wl));
 	if (!err) {
 		b67_phy_ac_carrier_search(wl, false);
 		b67_phy_ac_reset_cca(wl);
