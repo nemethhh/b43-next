@@ -89,6 +89,7 @@ struct b67_ac_dev {
 	u32 rx_uflows;		/* Interrupts that found no posted RX buffer */
 	u32 dma_errs;		/* B67_DMAIRQ_ERRORS seen since the probe */
 	u32 temp[4];		/* b67_phy_ac_tempsense()'s, the last */
+	struct debugfs_u32_array temp_file;
 	struct ieee80211_supported_band band_2g;
 	struct ieee80211_supported_band band_5g;
 	struct ieee80211_vif *vif;	/* The station's or the AP's */
@@ -1589,6 +1590,10 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	b67_ac_dma_debugfs(wl->ac_dev->dma, hw->wiphy->debugfsdir);
 	debugfs_create_u32("b67_tx_stalls", 0400, hw->wiphy->debugfsdir,
 			   &wl->ac_dev->stalls);
+	wl->ac_dev->temp_file.array = wl->ac_dev->temp;
+	wl->ac_dev->temp_file.n_elements = ARRAY_SIZE(wl->ac_dev->temp);
+	debugfs_create_u32_array("b67_temp", 0400, hw->wiphy->debugfsdir,
+				 &wl->ac_dev->temp_file);
 	debugfs_create_u32("b67_rx_underflows", 0400, hw->wiphy->debugfsdir,
 			   &wl->ac_dev->rx_uflows);
 	debugfs_create_x32("b67_dma_errors", 0400, hw->wiphy->debugfsdir,
