@@ -1508,7 +1508,8 @@ void b67_ac_dma_txstatus(struct b67_ac_dma *d)
 
 	for (;;) {
 		w[0] = b67_read32(wl, B67_MMIO_XMITSTAT_0);
-		if (!(w[0] & B67_AC_TXS_VALID))
+		/* All ones: the chip does not answer, and this would not end */
+		if (!(w[0] & B67_AC_TXS_VALID) || w[0] == U32_MAX)
 			break;
 		for (i = 1; i < 8; i++)
 			w[i] = b67_read32(wl, B67_MMIO_XMITSTAT_0 + 4 * (i % 4));
@@ -1769,9 +1770,13 @@ static void b67_ac_rx_take(struct b67_ac_dma *d, struct b67_ac_rxq *q,
 static unsigned int b67_ac_rx_cur(struct b67_ac_dma *d, unsigned int f)
 {
 	u32 base = lower_32_bits(b67_ac_desc_bus(d, B67_AC_RING_RX(f), 0));
+	u32 status = b67_read32(d->wl, B67_MMIO_RCV(f) + B67_DMA64_RXSTATUS);
 
-	return ((b67_read32(d->wl, B67_MMIO_RCV(f) + B67_DMA64_RXSTATUS) - base) &
-		B67_AC_RXSTAT_CD) / sizeof(struct b67_dmadesc64);
+	/* The chip does not answer: no new frame */
+	if (status == U32_MAX)
+		return d->rxq[f].next;
+	return ((status - base) & B67_AC_RXSTAT_CD) /
+	       sizeof(struct b67_dmadesc64);
 }
 
 /* Frames received and not taken, or sent without their TX status yet */

@@ -227,9 +227,13 @@ static int b67_ac_calibrate(struct b67_wl *wl)
 static irqreturn_t b67_ac_irq(int irq, void *data)
 {
 	struct b67_wl *wl = data;
+	u32 reason;
 
-	if (!READ_ONCE(wl->ac_dev->irq_on) ||
-	    !(b67_read32(wl, B67_MMIO_GEN_IRQ_REASON) & B67_AC_IRQS))
+	if (!READ_ONCE(wl->ac_dev->irq_on))
+		return IRQ_NONE;
+	reason = b67_read32(wl, B67_MMIO_GEN_IRQ_REASON);
+	/* All ones: the chip does not answer. The watchdog restarts it */
+	if (reason == U32_MAX || !(reason & B67_AC_IRQS))
 		return IRQ_NONE;
 	b67_write32(wl, B67_MMIO_GEN_IRQ_MASK, 0);
 	return IRQ_WAKE_THREAD;
