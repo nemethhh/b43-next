@@ -858,6 +858,9 @@ static void b67_ac_txh_bfm(struct b67_wl *wl, struct b67_ac_txh *h,
 	unsigned int i;
 	u16 phy0;
 
+	/* No trace has a beam at 160 MHz, where a half has two RF cores */
+	if (b67_phy_ac_160(wl->chanspec))
+		return;
 	for (i = 0; i < B67_AC_TX_RATES_MAX; i++) {
 		phy0 = le16_to_cpu(h->rate[i].phy_ctl[0]);
 		if ((phy0 & B67_AC_TXP0_VHT) == B67_AC_TXP0_VHT &&

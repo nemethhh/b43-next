@@ -136,8 +136,9 @@ struct b67_ac_dev {
 	struct wiphy_work cac_work;
 	/* An AP whose channel had no full CAC: not in aps, nothing is sent */
 	bool silent;
-	/* Of a station, with B43_NEXT_B67_160: see b67_ac_tx_160() */
-	bool authorized;
+	/* With B43_NEXT_B67_160: see b67_ac_tx_160() */
+	bool radar_found;	/* By an AP, since the chanspec */
+	bool authorized;	/* Of a station, as all below */
 	bool cal_160;		/* Calibrated at 160 MHz since the PHY's init */
 	u8 bssid[ETH_ALEN];
 	unsigned long beacon_rx;	/* The AP's last one, in jiffies */
@@ -326,18 +327,39 @@ static int b67_ac_calibrate(struct b67_wl *wl)
 }
 
 /*
- * Whether a frame may be 160 MHz wide, and so on the AP's radar channels too:
- * the AP detects radar for its stations, so only while its beacons come, and
- * only of a station that it has let in
+ * Whether a frame may be 160 MHz wide, and so on the radar channels 52 to 64
+ * too. An AP detects radar itself: not from a radar on, nor while it announces
+ * a switch. For a station its AP does: so only while the AP's beacons come,
+ * and only once it has let the station in.
  */
 bool b67_ac_tx_160(struct b67_wl *wl)
 {
 	const struct b67_ac_dev *m = wl->ac_dev;
+	const struct ieee80211_vif *ap;
+	unsigned int i;
 
-	return IS_ENABLED(CONFIG_B43_NEXT_B67_160) &&
-	       b67_phy_ac_160(wl->chanspec) && READ_ONCE(m->authorized) &&
-	       READ_ONCE(m->cal_160) &&
+	if (!IS_ENABLED(CONFIG_B43_NEXT_B67_160) ||
+	    !b67_phy_ac_160(wl->chanspec) || !READ_ONCE(m->cal_160))
+		return false;
+	for (i = 0; i < B67_AC_BSSES; i++) {
+		ap = READ_ONCE(m->aps[i]);
+		if (ap && READ_ONCE(ap->bss_conf.csa_active))
+			return false;
+	}
+	if (READ_ONCE(m->aps[0]))
+		return !READ_ONCE(m->radar_found);
+	return READ_ONCE(m->authorized) &&
 	       time_before(jiffies, READ_ONCE(m->beacon_rx) + B67_AC_160_BEACON);
+}
+
+/*
+ * A radar: the frames stay in the lower 80 MHz from now on, 36 to 48. hostapd
+ * then announces the switch to another channel.
+ */
+void b67_ac_radar_found(struct b67_wl *wl)
+{
+	WRITE_ONCE(wl->ac_dev->radar_found, true);
+	ieee80211_radar_detected(wl->hw, NULL);
 }
 
 /*
@@ -1024,6 +1046,7 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 	if (err)
 		return err;
 	wl->chanspec = chanspec;
+	WRITE_ONCE(wl->ac_dev->radar_found, false);
 	/*
 	 * After 160 MHz a switch is enough for a scan's visit. An init leaves
 	 * nothing of it on the channel to stay on.
@@ -1393,8 +1416,13 @@ static int b67_ac_config_chan(struct b67_wl *wl,
 		return -EINVAL;
 	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->aps[0])
 		tx_ok = true;
-	/* An AP there would need a radar detector of both halves */
-	if (b67_phy_ac_160(chanspec) && m->vifs[0])
+	/*
+	 * An AP at 160 MHz only with the radar detector, whatever the
+	 * regulatory domain asks. Its thresholds there are not known yet, so
+	 * this refuses each one, also with B43_NEXT_B67_DFS.
+	 */
+	if (b67_phy_ac_160(chanspec) && m->vifs[0] &&
+	    !b67_phy_ac_radar_known(chanspec))
 		return -EINVAL;
 	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->vifs[0] &&
 	    !(wl->hw->conf.flags & IEEE80211_CONF_OFFCHANNEL) &&
@@ -1413,7 +1441,7 @@ static int b67_ac_config_chan(struct b67_wl *wl,
 	}
 	wl->chanspec = chanspec;
 	if (b67_phy_ac_160(chanspec))
-		tx_ok = m->authorized && !m->cal_160;
+		tx_ok = (m->authorized || m->aps[0]) && !m->cal_160;
 	else
 		tx_ok = tx_ok && m->cal_due;
 	if (!err && m->up && tx_ok)

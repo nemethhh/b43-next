@@ -15,6 +15,7 @@
 #include "beacon.h"
 #include "lmac.h"
 #include "main.h"
+#include "phy_ac.h"
 #include "xmit.h"
 
 /* The two templates: 12 bytes with the PLCP header first, then the frame */
@@ -30,6 +31,12 @@
 
 /* OFDM on the four RF cores. The init's 0x0044 makes PHY TX errors */
 #define B67_AC_BEACPHYCTL	0x03c5
+/*
+ * At 160 MHz of 0 and 1, which have the lower half with the primary channel,
+ * as the microcode's own frames there (0x0098). Inference: no trace has a
+ * beacon at 160 MHz.
+ */
+#define B67_AC_BEACPHYCTL_160	0x00c5
 /* On 2.4 GHz CCK, at 1 Mbit/s: the firmware's (trace A) */
 #define B67_AC_BEACPHYCTL_2G	0x03c4
 /*
@@ -136,9 +143,17 @@ bool b67_ac_beacon_dtim_next(struct b67_wl *wl)
 	       b67_shm_read16(wl, B67_SHM_SHARED, B67_SHM_SH_DTIMPER) == 1;
 }
 
-/* PHY control word 1: the primary channel, as in the frames */
+/*
+ * PHY control word 1: the primary channel, as in the frames; and word 0, which
+ * differs at 160 MHz
+ */
 void b67_ac_beacon_chan(struct b67_wl *wl)
 {
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_160) &&
+	    !b67_chanspec_2g(wl->chanspec))
+		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_BEACPHYCTL_AC,
+				b67_phy_ac_160(wl->chanspec) ?
+				B67_AC_BEACPHYCTL_160 : B67_AC_BEACPHYCTL);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_BEACPWROFF_AC,
 			FIELD_GET(B67_CHANSPEC_SB, wl->chanspec));
 }

@@ -25,6 +25,7 @@
 #include <net/mac80211.h>
 
 #include "../b43-next/radar_ac.h"
+#include "ac.h"
 #include "ac_radar.h"
 #include "b67.h"
 #include "lmac.h"
@@ -268,7 +269,7 @@ static void b67_ac_radar_work(struct wiphy *wiphy, struct wiphy_work *work)
 			r->match.poll--;
 		if (b67_ac_radar_match(r) && wl->hw->conf.radar_enabled) {
 			r->detected++;
-			ieee80211_radar_detected(wl->hw, NULL);
+			b67_ac_radar_found(wl);
 		}
 	}
 	wiphy_delayed_work_queue(wiphy, &r->poll,
@@ -393,7 +394,7 @@ static ssize_t b67_ac_radar_simulate(struct file *file,
 		return count;
 	dev_info(&r->wl->core->dev, "radar simulated on chanspec 0x%04x\n",
 		 r->wl->ac.chanspec);
-	ieee80211_radar_detected(r->wl->hw, NULL);
+	b67_ac_radar_found(r->wl);
 	return count;
 }
 
