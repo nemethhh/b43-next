@@ -12,6 +12,11 @@ The capture of efw-monitor-dbg and the harness's output, as ops.
                                       how many of WANT's ops GOT has, in order,
                                       and the first N differences; fails
                                       under P percent
+    trace.py writes WANT GOT KEY...   fails if a register of the KEYs is not
+                                      written the same values, in order, in
+                                      both. A KEY is P:LO-HI of the PHY or
+                                      R:LO-HI of the radio; P+ and R+ of every
+                                      core, from core 0's
 
 An op is one access, or two of a port: PHY.WR/RD a= v= (the address port
 0x3fc, data 0x3fe; a 32-bit write of the address port carries the value in
@@ -128,6 +133,45 @@ def wildcards(want, got):
     return out
 
 
+def writes(path):
+    """{(space, register): the values written}, a write to every core (PHY
+    bit 14, radio 0xc00) or to both PLLs (radio 0xe00) at each one"""
+    out = {}
+    for line in open(path):
+        f = line.split()
+        if f[0] not in ('PHY.WR', 'RAD.WR') or f[2].endswith('?'):
+            continue
+        a, v = int(f[1][2:], 16), int(f[2][2:], 16)
+        regs = [a]
+        if f[0] == 'PHY.WR' and a & 0x4000:
+            regs = [(a & 0x3fff) + 0x200 * c for c in range(4)]
+        elif f[0] == 'RAD.WR' and a >= 0xe00:
+            regs = [a - 0x600, a - 0x400]
+        elif f[0] == 'RAD.WR' and a >= 0xc00:
+            regs = [a - 0xc00 + 0x200 * c for c in range(4)]
+        for a in regs:
+            out.setdefault((f[0][0], a), []).append(f'{v:04x}')
+    return out
+
+
+def same_writes(want, got, keys):
+    want, got = writes(want), writes(got)
+    n = bad = 0
+    for k in keys:
+        space, rng = k.split(':')
+        lo, hi = (int(x, 16) for x in rng.split('-'))
+        for c in range(4 if '+' in space else 1):
+            for a in range(lo + 0x200 * c, hi + 0x200 * c + 1):
+                w, g = want.get((space[0], a)), got.get((space[0], a))
+                n += (w or g) is not None
+                if w != g:
+                    bad += 1
+                    print(f'  {space[0]} {a:04x}: capture',
+                          *(w or ['none']), 'b67', *(g or ['none']))
+    print(f'{n - bad}/{n} registers written as in the capture')
+    return bad
+
+
 def main():
     cmd = sys.argv[1]
     if cmd == 'ops':
@@ -174,6 +218,8 @@ def main():
                 print(x)
         if least is not None and pct < least:
             sys.exit(f'  under {least}%')
+    elif cmd == 'writes':
+        sys.exit(same_writes(sys.argv[2], sys.argv[3], sys.argv[4:]) != 0)
     else:
         sys.exit(__doc__)
 

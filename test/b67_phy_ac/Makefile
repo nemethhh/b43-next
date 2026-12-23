@@ -218,6 +218,23 @@ SCANS_24_E := 1002:1001:25ffe:2b45a 1006:1005:3e1a6:435bc \
 	      100b:100a:5c41b:61831
 MIN_24_SCAN := 92.1
 
+# Trace I, the RT-AC86U's 5 GHz radio with 10.28.2 as a station of a 160 MHz
+# AP (asus-rt-ac86u efw-5g-sta160, sta-160-1), in the file EFW160 names: the
+# switch from 36/20 to 36/160, one back to 40/20, and the calibration at 160
+# MHz. The misses are 10.28's own, as its switches within 20 MHz have them, and
+# the board's data (85.6% with its NVRAM file)
+EFW160 ?=
+SWS_160 := e832:d024:37499:3e68c d028:e832:50370:56316
+MIN_160_SW := 81.6
+CALS_160 := e832:e832:3ef4f:4aa88
+MIN_160_CAL := 97.3
+# A wrong half, row or core moves the score by less than those misses. So all
+# that is written to these too: the PLLs, each core's LO, resamplers and
+# 0x1636, and what the calibration measured
+REGS_160_SW := R:800-bff R+:044-061 R+:0b1-0b1 R+:0c1-0c1 R+:0ca-0ca \
+	       P+:602-607 P+:1636-1637 P+:1750-1755 P:262-262 P:1260-1260
+REGS_160_CAL := P+:6a0-6ae P+:645-645 P+:64c-64c P+:6b6-6b6
+
 # The least score of a segment, in percent of the capture's ops: an ap's
 # misses are the values an AP that runs has measured, a switch's and a
 # cal's those the firmware derives from its own estimates
@@ -229,9 +246,9 @@ MIN_cal := 99.9
 # memory (lmac.c), 121 ops
 MIN_macup := 95.0
 
-.PHONY: check-guard check-24 check-24-sw check gen gen24 clean
+.PHONY: check-guard check-24 check-24-sw check-160 check gen gen24 clean
 check: b67-phy-ac $(OPS) check-guard $(if $(EFW24),check-24) \
-	$(if $(EFW24_E),check-24-sw)
+	$(if $(EFW24_E),check-24-sw) $(if $(EFW160),check-160)
 	@fail=0; for s in $(SEGMENTS); do \
 	    set -- $$(echo $$s | tr : ' '); \
 	    ops=$(B)/$$5.ops; \
@@ -298,6 +315,25 @@ check-24-sw: b67-phy-ac $(B)/efw24e.ops
 	    python3 trace.py score $$f.want $$f.got --min $$2 || fail=1; \
 	done; exit $$fail
 
+check-160: b67-phy-ac $(B)/efw160.ops
+	@fail=0; ops=$(B)/efw160.ops; \
+	for s in $(SWS_160:%=sw160:switch:$(MIN_160_SW):%) \
+		 $(CALS_160:%=cal160:cal:$(MIN_160_CAL):%); do \
+	    set -- $$(echo $$s | tr : ' '); \
+	    f=$(B)/$$1-$$4-$$6; \
+	    python3 trace.py oracle $$ops $$6 $$7 $$f.oracle && \
+	    python3 trace.py cut $$ops $$6 $$7 $$f.want && \
+	    { ./b67-phy-ac $$f.oracle $$2 $$4 $$5 > $$f.raw || true; } && \
+	    python3 trace.py ops $$f.raw $$f.ops && \
+	    python3 trace.py cut $$f.ops 0 ffffffff $$f.got && \
+	    printf '%-10s ' $$1-$$4 && \
+	    python3 trace.py score $$f.want $$f.got --min $$3 && \
+	    printf '%-10s ' $$1-$$4 && \
+	    python3 trace.py writes $$f.want $$f.got \
+		$$(case $$2 in cal) echo $(REGS_160_CAL);; \
+			*) echo $(REGS_160_SW);; esac) || fail=1; \
+	done; exit $$fail
+
 # The chanspec, first and last seq of each up of the traces
 gen24: $(B)/efw24.ops $(B)/efw24d.ops $(B)/efw24g2.ops
 	python3 gen24.py $(B)/efw24.ops $(REPO) \
@@ -317,6 +353,9 @@ $(B)/efw24g2.ops: $(EFW24_G2) | $(B)
 	python3 trace.py ops $< $@
 
 $(B)/efw24e.ops: $(EFW24_E) | $(B)
+	python3 trace.py ops $< $@
+
+$(B)/efw160.ops: $(EFW160) | $(B)
 	python3 trace.py ops $< $@
 
 # The state guards (phy_ac.h): a call in the wrong state touches nothing

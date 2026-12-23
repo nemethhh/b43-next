@@ -109,6 +109,26 @@ The misses are 10.28's own steps and values, which trace C of 10.28 on
 tables and the AGC's second setting; b67 does the full switch there too
 (`MIN_24_SCAN`).
 
+## 160 MHz
+
+`EFW160` names the first trace of the RT-AC86U's 5 GHz radio as a station of a
+160 MHz AP, its own firmware 10.28.2 (`asus-rt-ac86u` `efw-5g-sta160`,
+`sta-160-1`; not public yet, aleferri/b43-next-traces#14). With it, `check`
+runs `check-160`: the switch from 36/20 to 36/160, one back to 40/20, and the
+calibration at 160 MHz.
+
+| segment | ops | score | registers with all writes as the capture |
+|---|---|---|---|
+| switch, 20 to 160 MHz | 22345 | 81.68% | 207 of 207 |
+| switch, 160 to 20 MHz | 18610 | 82.17% | 131 of 131 |
+| calibration | 31738 | 97.37% | 64 of 64 |
+
+The misses are 10.28's own, as on 2.4 GHz: a switch of the same trace within
+20 MHz has 85.0% with the board's NVRAM file, and these two 85.6% and 85.3%.
+A wrong half or core is less than that, so the registers of the PLLs, the LOs,
+the resamplers and the calibration's results are compared one by one
+(`trace.py writes`).
+
 ## The RT-AC86U, with the board's NVRAM file
 
 The ASUS RT-AC86U has two BCM4366c0 radios on PCI: a BCM43666 (chip
