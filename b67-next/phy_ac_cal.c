@@ -686,7 +686,9 @@ u16 b67_phy_ac_txgain_nominal(u16 chanspec)
 /* A calibration, with the MAC suspended */
 struct b67_phy_ac_cal_run {
 	struct b67_wl *wl;
-	u8 bw;			/* 0: 20 MHz, 1: 40, 2: 80 */
+	u8 bw;			/* 0: 20 MHz, 1: 40, 2: 80, and 160 */
+	/* TX IQ at four tones, for a filter: at 80 MHz, not at 160 (trace I) */
+	bool txfir;
 	u16 classctl;
 	u16 tpc_core[B67_PHY_AC_CORES];
 	u16 radio[B67_PHY_AC_CORES][ARRAY_SIZE(b67_phy_ac_txcal_radio_regs)];
@@ -939,6 +941,18 @@ static const u16 b67_phy_ac_txcal_ladder_iq_2g[] = {
 #define B67_PHY_AC_RXIQ_AMP		181
 #define B67_PHY_AC_RXIQ_STEP		4
 
+/*
+ * The angle between two cells of a tone of @step. At 160 MHz half of it, with
+ * the cells of 80 MHz (traces I and T1): inference, the player is twice as
+ * fast there, so the tone is the same.
+ */
+static s32 b67_phy_ac_tone_theta(struct b67_wl *wl, int step)
+{
+	s32 theta = step * B67_PHY_AC_TONE_UNIT;
+
+	return b67_phy_ac_160(wl->ac.chanspec) ? theta / 2 : theta;
+}
+
 /* The @n cells of a tone of @amp, @theta degrees Q16 apart */
 static void b67_phy_ac_tone_cells(struct b67_wl *wl, unsigned int cnt,
 				  int amp, s32 theta)
@@ -1031,7 +1045,7 @@ static void b67_phy_ac_txcal_tone(struct b67_phy_ac_cal_run *r, int step)
 	unsigned int n = B67_PHY_AC_TONE_CELLS << r->bw;
 
 	b67_phy_ac_tone_cells(r->wl, n, B67_PHY_AC_TXCAL_AMP,
-			      step * B67_PHY_AC_TONE_UNIT);
+			      b67_phy_ac_tone_theta(r->wl, step));
 	b67_phy_ac_tone_play(r->wl, n, true);
 }
 
@@ -1048,7 +1062,7 @@ static int b67_phy_ac_txcal_core(struct b67_phy_ac_cal_run *r,
 		B67_PHY_AC_TXCAL_IQ_COARSE, B67_PHY_AC_TXCAL_IQ_MID,
 	};
 	static const s8 steps[] = { 4, 2, -2, -4 };
-	bool wide = r->bw == 2;
+	bool wide = r->txfir;
 	unsigned int reps = wide && core ? 4 : 1;
 	struct b67_wl *wl = r->wl;
 	const u16 *lo = wl->ac.band_2g ? b67_phy_ac_txcal_ladder_lo_2g :
@@ -1170,11 +1184,12 @@ static int b67_phy_ac_txcal(struct b67_phy_ac_cal_run *r)
 						    16, zero[i][1], zeros);
 			b67_phy_ac_tbl_unlock(wl);
 		}
-	if (r->bw == 2)
+	/* At 160 MHz that of an 80 MHz channel before it */
+	if (r->txfir || b67_phy_ac_160(wl->ac.chanspec))
 		b67_phy_clear(wl, B67_PHY_AC_TXFIR_CTL, B67_PHY_AC_TXFIR_CTL_ON);
 	b67_phy_ac_tone_cells(wl, B67_PHY_AC_TONE_CELLS << r->bw,
 			      B67_PHY_AC_TXCAL_AMP,
-			      B67_PHY_AC_TXCAL_STEP * B67_PHY_AC_TONE_UNIT);
+			      b67_phy_ac_tone_theta(wl, B67_PHY_AC_TXCAL_STEP));
 	b67_phy_ac_tone_start(wl, &tone, B67_PHY_AC_TONE_CELLS << r->bw,
 			      B67_PHY_AC_TONE_TXCAL);
 	b67_phy_ac_tbl_lock(wl);
@@ -1309,7 +1324,7 @@ static void b67_phy_ac_txcal_end(struct b67_phy_ac_cal_run *r)
 					r->radio[core][i]);
 	}
 	b67_phy_write(wl, B67_PHY_AC_CLASSCTL, r->classctl);
-	if (r->bw == 2)
+	if (r->txfir)
 		b67_phy_ac_txfir(r);
 	b67_phy_ac_carrier_search(wl, true);
 	for (core = 0; core < B67_PHY_AC_CORES; core++)
@@ -1659,7 +1674,8 @@ static int b67_phy_ac_rx_tone(struct b67_wl *wl, u8 bw, int step,
 	int err;
 
 	b67_phy_ac_tone_cells(wl, B67_PHY_AC_TONE_CELLS << bw,
-			      B67_PHY_AC_RXIQ_AMP, step * B67_PHY_AC_TONE_UNIT);
+			      B67_PHY_AC_RXIQ_AMP,
+			      b67_phy_ac_tone_theta(wl, step));
 	b67_phy_ac_tone_start(wl, &tone, B67_PHY_AC_TONE_CELLS << bw,
 			      B67_PHY_AC_TONE_RX);
 	for (i = 0; settle >= 0 && i < 8; i++) {
@@ -1876,7 +1892,7 @@ static int b67_phy_ac_rxiq(struct b67_phy_ac_cal_run *r)
 		b67_phy_ac_bbmult_set(wl, core, B67_PHY_AC_RXIQ_BBMULT);
 	b67_phy_ac_tone_cells(wl, B67_PHY_AC_TONE_CELLS << r->bw,
 			      B67_PHY_AC_RXIQ_AMP,
-			      B67_PHY_AC_RXIQ_STEP * B67_PHY_AC_TONE_UNIT);
+			      b67_phy_ac_tone_theta(wl, B67_PHY_AC_RXIQ_STEP));
 	b67_phy_ac_tone_start(wl, &tone, B67_PHY_AC_TONE_CELLS << r->bw,
 			      B67_PHY_AC_TONE_RX);
 	b67_phy_ac_06ba_pulse(wl);
@@ -2065,7 +2081,9 @@ int b67_phy_ac_calibrate(struct b67_wl *wl)
 {
 	struct b67_phy_ac_cal_run r = {
 		.wl = wl,
-		.bw = b67_chanspec_bw(wl->ac.chanspec),
+		/* At 160 MHz the RF cores calibrate their own 80 MHz */
+		.bw = min(b67_chanspec_bw(wl->ac.chanspec), 2),
+		.txfir = b67_chanspec_bw(wl->ac.chanspec) == 2,
 	};
 	int err;
 
