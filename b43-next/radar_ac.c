@@ -191,23 +191,29 @@ void b43_radar_reset(struct b43_radar *r)
 	r->long_n = 0;
 }
 
-bool b43_radar_entry(struct b43_radar *r, unsigned int fifo, const u16 w[4])
+bool b43_radar_pulse_add(struct b43_radar *r, unsigned int fifo,
+			 const struct b43_radar_pulse *p)
 {
-	struct b43_radar_pulse *p;
-
 	if (r->nfifo[fifo] >= B43_RADAR_FIFO_PULSES)
 		return false;
-	p = &r->fifo[fifo][r->nfifo[fifo]++];
+	r->fifo[fifo][r->nfifo[fifo]++] = *p;
+	return true;
+}
+
+bool b43_radar_entry(struct b43_radar *r, unsigned int fifo, const u16 w[4])
+{
+	struct b43_radar_pulse p;
+
 	/*
 	 * Modulo 2^32 the shifted times keep their differences, which is all
 	 * the matching takes of them.
 	 */
-	p->ts = ((u32)w[0] << 16 | (u32)(w[1] & 0x0fff) << 4 |
-		 (w[3] & 0x000f)) << r->shift;
-	p->width = ((w[2] & 0x00ff) | (w[3] & 0x0010) << 4) << r->shift;
-	p->coherent = (w[2] >> 8) >= B43_RADAR_COHERENT &&
-		      (r->shift != 2 || (w[3] & 0x0020));
-	return true;
+	p.ts = ((u32)w[0] << 16 | (u32)(w[1] & 0x0fff) << 4 |
+		(w[3] & 0x000f)) << r->shift;
+	p.width = ((w[2] & 0x00ff) | (w[3] & 0x0010) << 4) << r->shift;
+	p.coherent = (w[2] >> 8) >= B43_RADAR_COHERENT &&
+		     (r->shift != 2 || (w[3] & 0x0020));
+	return b43_radar_pulse_add(r, fifo, &p);
 }
 
 /* The i-th newest pulse of the history, 0 the newest. */

@@ -104,6 +104,14 @@ void b43_radar_reset(struct b43_radar *r);
 bool b43_radar_entry(struct b43_radar *r, unsigned int fifo, const u16 w[4]);
 
 /*
+ * Add one pulse, already in the units above (12.5 ns, 0.2 us), to
+ * r->fifo[fifo]: for a detector whose entries b43_radar_entry() does not
+ * decode (b67's BCM4366c0). False when the poll's is full.
+ */
+bool b43_radar_pulse_add(struct b43_radar *r, unsigned int fifo,
+			 const struct b43_radar_pulse *p);
+
+/*
  * Match the poll's entries, collected with b43_radar_entry(), against the
  * radar types and empty them. Returns the type matched, NULL if none.
  */
