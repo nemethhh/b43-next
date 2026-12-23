@@ -266,6 +266,15 @@ bool b67_ac_tx_160(struct b67_wl *wl)
 	       time_before(jiffies, READ_ONCE(m->beacon_rx) + B67_AC_160_BEACON);
 }
 
+/*
+ * No 160 MHz frame before the next beacon: the time of the last one can be of
+ * another AP, or 0
+ */
+static void b67_ac_beacon_forget(struct b67_ac_dev *m)
+{
+	WRITE_ONCE(m->beacon_rx, jiffies - B67_AC_160_BEACON);
+}
+
 /* In the IRQ thread */
 void b67_ac_rx_beacon(struct b67_wl *wl, const u8 *bssid)
 {
@@ -541,6 +550,7 @@ static void b67_ac_down(struct b67_wl *wl)
 	m->bfee = NULL;
 	m->ps_sta = NULL;
 	WRITE_ONCE(m->authorized, false);
+	b67_ac_beacon_forget(m);
 	ieee80211_iterate_stations_mtx(wl->hw, b67_ac_ps_purge, wl);
 	/* The reset clears the key table; a restart sets mac80211's keys again */
 	bitmap_zero(wl->rx_keys, B67_RX_KEYS);
@@ -1227,6 +1237,8 @@ static void b67_ac_sta_authorized(struct b67_wl *wl, bool on)
 	struct b67_ac_dev *m = wl->ac_dev;
 
 	WRITE_ONCE(m->authorized, on);
+	if (!on)
+		b67_ac_beacon_forget(m);
 	if (on && m->up && b67_phy_ac_160(wl->chanspec) && !m->cal_160)
 		b67_ac_calibrate(wl);
 }
@@ -1271,6 +1283,7 @@ static int b67_ac_op_pre_channel_switch(struct ieee80211_hw *hw,
 	if (vif->type != NL80211_IFTYPE_STATION || !b67_phy_ac_160(wl->chanspec))
 		return 0;
 	WRITE_ONCE(wl->ac_dev->authorized, false);
+	b67_ac_beacon_forget(wl->ac_dev);
 	return -EOPNOTSUPP;
 }
 
@@ -1406,7 +1419,9 @@ static void b67_ac_op_bss_info_changed(struct ieee80211_hw *hw,
 		ether_addr_copy(wl->ac_dev->bssid, conf->bssid);
 	} else {
 		b67_amt_write(wl, B67_AMT_BSSID, NULL, 0);
+		eth_zero_addr(wl->ac_dev->bssid);
 	}
+	b67_ac_beacon_forget(wl->ac_dev);
 }
 
 #define B67_AC_FIFS	(FIF_FCSFAIL | FIF_CONTROL | FIF_OTHER_BSS | \
