@@ -6,6 +6,12 @@
 
 #include "b67.h"
 
+/*
+ * As b43's B43_DMAIRQ_FATALMASK. brcmsmac names them descriptor, data and
+ * descriptor protocol error, receive overflow and transmit underflow.
+ */
+#define B67_DMAIRQ_ERRORS		(BIT(10) | BIT(11) | BIT(12) | \
+					 BIT(14) | BIT(15))
 #define B67_DMAIRQ_RDESC_UFLOW		(1 << 13)
 #define B67_DMAIRQ_RX_DONE		(1 << 16)
 

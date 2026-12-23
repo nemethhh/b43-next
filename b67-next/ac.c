@@ -31,6 +31,7 @@
 #include "ac_dma.h"
 #include "ac_key.h"
 #include "b67.h"
+#include "dma.h"
 #include "lmac.h"
 #include "main.h"
 #include "phy_ax.h"
@@ -85,6 +86,8 @@ struct b67_ac_dev {
 	unsigned long restarted;	/* The last, in jiffies */
 	bool held;		/* The next one waits */
 	u32 stalls;		/* Of the TX, since the probe */
+	u32 rx_uflows;		/* Interrupts that found no posted RX buffer */
+	u32 dma_errs;		/* B67_DMAIRQ_ERRORS seen since the probe */
 	u32 temp[4];		/* b67_phy_ac_tempsense()'s, the last */
 	struct ieee80211_supported_band band_2g;
 	struct ieee80211_supported_band band_5g;
@@ -266,8 +269,13 @@ static irqreturn_t b67_ac_irq_thread(int irq, void *data)
 			if (!(B67_AC_RX_FIFO_IRQS & BIT(f)))
 				continue;
 			st = b67_read32(wl, B67_MMIO_DMA0_REASON + 8 * f);
-			if (st)
-				b67_write32(wl, B67_MMIO_DMA0_REASON + 8 * f, st);
+			if (!st || st == U32_MAX)
+				continue;
+			/* The errors stay for b67_ac_dma_errors() */
+			b67_write32(wl, B67_MMIO_DMA0_REASON + 8 * f,
+				    st & ~B67_DMAIRQ_ERRORS);
+			if (st & B67_DMAIRQ_RDESC_UFLOW)
+				m->rx_uflows++;
 		}
 	}
 	b67_write32(wl, B67_MMIO_GEN_IRQ_REASON, reason);
@@ -500,6 +508,25 @@ static void b67_ac_irq_missed(struct b67_wl *wl)
 	m->irqs_seen = irqs;
 }
 
+/* Each error bit of the FIFOs' DMA engines is logged once */
+static void b67_ac_dma_errors(struct b67_wl *wl)
+{
+	struct b67_ac_dev *m = wl->ac_dev;
+	unsigned int f;
+	u32 st;
+
+	for (f = 0; f <= B67_AC_TX_GROUP; f++) {
+		st = b67_read32(wl, B67_MMIO_DMA0_REASON + 8 * f);
+		if (st == U32_MAX)
+			return;
+		st &= B67_DMAIRQ_ERRORS;
+		if (st & ~m->dma_errs)
+			dev_err(&wl->core->dev, "DMA errors 0x%08x of FIFO %u\n",
+				st, f);
+		m->dma_errs |= st;
+	}
+}
+
 static void b67_ac_count_asleep(void *data, struct ieee80211_sta *sta)
 {
 	unsigned int *n = data;
@@ -598,6 +625,7 @@ static void b67_ac_watchdog(struct wiphy *wiphy, struct wiphy_work *work)
 	if (++m->ticks % B67_AC_TEMP_TICKS == 0)
 		b67_ac_tempsense(wl);
 	b67_ac_irq_missed(wl);
+	b67_ac_dma_errors(wl);
 	stalled = b67_ac_tx_watch(wl);
 	if ((b67_ac_hung(wl) || stalled) && b67_ac_restart_due(wl)) {
 		dev_err(&wl->core->dev, "restart: interrupt reason 0x%08x, state 0x%04x, PHY TX errors for %u s%s\n",
@@ -1561,6 +1589,10 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	b67_ac_dma_debugfs(wl->ac_dev->dma, hw->wiphy->debugfsdir);
 	debugfs_create_u32("b67_tx_stalls", 0400, hw->wiphy->debugfsdir,
 			   &wl->ac_dev->stalls);
+	debugfs_create_u32("b67_rx_underflows", 0400, hw->wiphy->debugfsdir,
+			   &wl->ac_dev->rx_uflows);
+	debugfs_create_x32("b67_dma_errors", 0400, hw->wiphy->debugfsdir,
+			   &wl->ac_dev->dma_errs);
 	dev_info(&core->dev, "BCM4366c0, rev 65: %s\n",
 		 b67_chanspec_2g(wl->chanspec) ? "2.4 GHz" : "5 GHz");
 	return 0;
