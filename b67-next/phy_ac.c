@@ -3522,14 +3522,17 @@ static void b67_phy_ac_up_shm(struct b67_wl *wl, bool g)
 	b67_write16(wl, 0x688, 0x0f07);
 }
 
-static void b67_phy_ac_switch_shm(struct b67_wl *wl, bool w160)
+/*
+ * Of a meaning not known, by the width. The firmware writes them after the
+ * MAC's enable in an up, before it in a switch.
+ */
+static void b67_phy_ac_shm_width(struct b67_wl *wl,
+				 const struct b67_phy_ac_tune *t)
 {
-	const u16 val = w160 ? 0xffff : 0x0f0f;
+	const u16 val = t->rc2 ? 0xffff : t->mhz == 40 ? 0x0303 : 0x0f0f;
 
-	/* Of a meaning not known: 0x0303 at 40 MHz (trace F) */
 	b67_shm_write16(wl, B67_SHM_SHARED, 0x005a, val);
 	b67_write16(wl, 0x6c6, val);
-	b67_phy_rewrite(wl, 0x0042);
 }
 
 /* From the overrides back to the microcode's words */
@@ -3548,8 +3551,9 @@ static void b67_phy_ac_chanspec_end(struct b67_wl *wl,
 	b67_phy_ac_shm_rates(wl);
 	if (!t->sw)
 		b67_phy_ac_up_shm(wl, t->is_2g);
-	else
-		b67_phy_ac_switch_shm(wl, t->rc2);
+	b67_phy_ac_shm_width(wl, t);
+	if (t->sw)
+		b67_phy_rewrite(wl, 0x0042);
 	b67_phy_ac_mac_check(wl);
 }
 
