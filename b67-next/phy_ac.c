@@ -2721,10 +2721,14 @@ bool b67_phy_ac_radar_known(u16 chanspec)
  * known thresholds the detector is armed as the firmware's up arms it
  * (efw-sweep 09, seq 0x1b5956 to 0x1b5976): the thresholds, 0x025d, 0x0259,
  * 0x025f and SHM 0x0066 first, then 0x025c = 1 with 0x0260 = 0x3206 and
- * 0x0264, and the microcode's flag (b43's B43_HF_RADARW) after the block.
- * The firmware writes that flag here in its first up on a DFS chanspec, and
- * in its MAC init after that (efw-sweep 10); b67's MAC init clears it, so
- * each arming sets it. The scan's switches to 52-144 arm nothing (efw-full).
+ * 0x0264. The scan's switches to 52-144 arm nothing (efw-full).
+ *
+ * The firmware also sets HOSTF1 bit 13 (b43's B43_HF_RADARW), b67 does not:
+ * with it the microcode sets thresh1 to 0x00e0 around each frame exchange
+ * and back to SHM 0x0066 after it. The detector is then nearly blind
+ * (inference: with 0x0060 it left 29 records of 800 pulses, with 0x0030
+ * 1075). Without the flag our own frames leave records too; they matched no
+ * radar in 3 hours of traffic.
  */
 static void b67_phy_ac_radar_5g(struct b67_wl *wl, unsigned int k,
 				u16 chanspec)
@@ -2765,9 +2769,6 @@ static void b67_phy_ac_radar_5g(struct b67_wl *wl, unsigned int k,
 	b67_phy_write(wl, 0x1171, 0x0014);
 	b67_phy_write(wl, 0x117f, 0x043d);
 	b67_phy_write(wl, 0x116f, 0xa000);
-	if (th)
-		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF1,
-				B67_LMAC_HOSTF1 | B67_HOSTF1_RADARW);
 }
 
 /*
