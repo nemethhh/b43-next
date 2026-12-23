@@ -492,6 +492,8 @@ static int b67_lmac65_coreinit(struct b67_wl *wl, u32 keep,
 			       const struct b67_lmac_rings *rings)
 {
 	u32 hwcap = b67_read32(wl, B67_MMIO_HWCAP);
+	const u32 lazy = FIELD_PREP(B67_INTRCVLAZY_FRAMES, 32) |
+			 FIELD_PREP(B67_INTRCVLAZY_US, 300);
 	unsigned int i;
 	int err;
 
@@ -507,9 +509,12 @@ static int b67_lmac65_coreinit(struct b67_wl *wl, u32 keep,
 
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_MAXBFRAMES, 8);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_ANTSWAP, 10);
-	/* Inference: FIFO 2's lazy interrupt, as its mask below */
-	b67_write32(wl, B67_MMIO_INTRCVLAZY, B67_INTRCVLAZY_FC1);
-	b67_write32(wl, B67_MMIO_INTRCVLAZY + 2 * 4, B67_INTRCVLAZY_FC1);
+	/*
+	 * As b43-next's b43_rx_lazy_init(); the firmware has an interrupt after
+	 * each frame. Inference: FIFO 2's lazy interrupt, as its mask below
+	 */
+	b67_write32(wl, B67_MMIO_INTRCVLAZY, lazy);
+	b67_write32(wl, B67_MMIO_INTRCVLAZY + 2 * 4, lazy);
 	b67_write32(wl, B67_MMIO_MACCTL, B67_MACCTL_DISCPMQ | B67_MACCTL_AWAKE |
 		    B67_MACCTL_INFRA | B67_MACCTL_IHR_ENABLED | B67_MACCTL_PSM_RUN);
 	b67_write32(wl, B67_MMIO_TSF_CFP_REP, B67_TSF_CFP_REP);

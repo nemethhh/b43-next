@@ -97,6 +97,8 @@
  */
 #define B67_MMIO_INTRCVLAZY		0x100
 #define  B67_INTRCVLAZY_FC1		0x01000000	/* After each frame */
+#define  B67_INTRCVLAZY_FRAMES		GENMASK(31, 24)
+#define  B67_INTRCVLAZY_US		GENMASK(23, 0)	/* From the first frame */
 #define B67_FIFOS			6
 #define B67_MMIO_FIFO_UNK_060		0x060	/* One a FIFO, 4 bytes apart */
 #define B67_MMIO_INDQ_UNK_0BC		0x0BC	/* Of the queue selected */
