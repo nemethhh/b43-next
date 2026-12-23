@@ -558,7 +558,7 @@ static int b67_lmac65_coreinit(struct b67_wl *wl, u32 keep,
 	b67_shm_read16(wl, B67_SHM_SHARED, B67_SHM65_SH_UNK_107E);
 	b67_read16(wl, B67_MMIO_PHY_VER);
 
-	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF1, 0x0100);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF1, B67_LMAC_HOSTF1);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF2, 0x2020);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF3, 0x0800);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF4, 0x0060);

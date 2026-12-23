@@ -52,7 +52,10 @@ Four ops of five switches are the second start index of the TX power loops
 between. An up as an AP has also the values that the firmware measures as
 the AP runs, and the start index it writes first (`phy_ac.c`, "Not here");
 an `apr` is one after an up on a DFS channel, with the radar detector armed.
-The first up after the firmware's boot (`00` of each sweep) is not one. A
+The first up after the firmware's boot (`00` of each sweep) is not one.
+The harness builds b67 with `B43_NEXT_B67_DFS=y`, so that b67 arms the
+detector on the DFS chanspecs with known thresholds, as the firmware
+does; `make check B43_NEXT_B67_DFS=n` gives the default build's writes. A
 calibration starts from the nominal TX gain of the chanspec before it: of
 its up, or of the switch before the way back (144). Two to four ops of four
 at 80 MHz are the means of the TX FIR's inferred rule (`phy_ac_cal.c`).

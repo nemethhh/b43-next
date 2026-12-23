@@ -33,6 +33,9 @@ bool b67_require_failed(struct b67_wl *wl, u16 want, u16 forbid,
 		return (ret);						\
 } while (0)
 
+/* The microcode's host flags 1 that the MAC's init writes */
+#define B67_LMAC_HOSTF1		0x0100
+
 #define B67_LMAC_TX_FIFOS_MAX	18
 #define B67_LMAC_RX_FIFOS_MAX	3
 

@@ -2488,7 +2488,8 @@ static bool b67_phy_ac_dfs(u16 chanspec)
  * 0x025c is on from the first init on a chanspec with a DFS channel, also
  * in the ups after it on others (efw-sweep from 52/80 on)
  */
-static void b67_phy_ac_radar_5g(struct b67_wl *wl, unsigned int k);
+static void b67_phy_ac_radar_5g(struct b67_wl *wl, unsigned int k,
+				u16 chanspec);
 
 static void b67_phy_ac_radar_setup(struct b67_wl *wl,
 				   const struct b67_phy_ac_tune *t)
@@ -2538,19 +2539,89 @@ static void b67_phy_ac_radar_setup(struct b67_wl *wl,
 	if (!t->is_2g) {
 		if (b67_phy_ac_dfs(t->c->chanspec))
 			wl->ac.radar = true;
-		b67_phy_ac_radar_5g(wl, k);
+		b67_phy_ac_radar_5g(wl, k, t->c->chanspec);
 	}
 	b67_phy_ac_mac_check(wl);
 	block = b67_shm_read16(wl, B67_SHM_SHARED, 0x0038) * 2;
 	b67_shm_write16(wl, B67_SHM_SHARED, block + 0x40, 0x0000);
 }
 
-/* The radar detector's thresholds, of 5 GHz only */
-static void b67_phy_ac_radar_5g(struct b67_wl *wl, unsigned int k)
+/*
+ * The radar thresholds of the firmware 10.10 on the DFS chanspecs of the
+ * askey-rtv1907 traces: thresh0 (0x0255, 0x0266) and thresh1 (0x0256,
+ * 0x0267, SHM 0x0066). No trace has the others: 64 and 100-140 at 20 MHz
+ * (thresh1 is 0x0024 at 52-60 and 0x0020 at 144), and 40 MHz.
+ */
+static const struct b67_phy_ac_radar_th {
+	u16 chanspec;
+	u16 thresh0;
+	u16 thresh1;
+} b67_phy_ac_radar_ths[] = {
+	{ 0xd034, 0x06ac, 0x0024 },	/* 52/20: efw-sweep-dfs20 00 */
+	{ 0xd038, 0x06ac, 0x0024 },	/* 56/20: efw-sweep-dfs20 01 */
+	{ 0xd03c, 0x06ac, 0x0024 },	/* 60/20: efw-sweep-dfs20 02 */
+	{ 0xd090, 0x06ac, 0x0020 },	/* 144/20: efw-sweep 16 */
+	{ 0xe03a, 0x06b4, 0x0030 },	/* 52/80: efw-sweep 09 */
+	{ 0xe06a, 0x06b4, 0x0030 },	/* 100/80: efw-sweep 10 */
+	{ 0xe08a, 0x06b4, 0x0030 },	/* 132/80: efw-sweep 11 */
+};
+
+/*
+ * The thresholds of @chanspec, with B43_NEXT_B67_DFS, or NULL. The traces
+ * have the lowest primary channel of each width only; the other sidebands
+ * take its values, as they take its rows (inference).
+ */
+static const struct b67_phy_ac_radar_th *b67_phy_ac_radar_th(u16 chanspec)
 {
+	unsigned int i;
+
+	if (!IS_ENABLED(CONFIG_B43_NEXT_B67_DFS))
+		return NULL;
+	for (i = 0; i < ARRAY_SIZE(b67_phy_ac_radar_ths); i++)
+		if (b67_phy_ac_radar_ths[i].chanspec ==
+		    (chanspec & ~B67_CHANSPEC_SB))
+			return &b67_phy_ac_radar_ths[i];
+	return NULL;
+}
+
+/* Whether an init on @chanspec arms the radar detector with its thresholds */
+bool b67_phy_ac_radar_known(u16 chanspec)
+{
+	return b67_phy_ac_radar_th(chanspec);
+}
+
+/*
+ * The radar detector's thresholds, of 5 GHz only. On a DFS chanspec with
+ * known thresholds the detector is armed as the firmware's up arms it
+ * (efw-sweep 09, seq 0x1b5956 to 0x1b5976): the thresholds, 0x025d, 0x0259,
+ * 0x025f and SHM 0x0066 first, then 0x025c = 1 with 0x0260 = 0x3206 and
+ * 0x0264, and the microcode's flag (b43's B43_HF_RADARW) after the block.
+ * The firmware writes that flag here in its first up on a DFS chanspec, and
+ * in its MAC init after that (efw-sweep 10); b67's MAC init clears it, so
+ * each arming sets it. The scan's switches to 52-144 arm nothing (efw-full).
+ */
+static void b67_phy_ac_radar_5g(struct b67_wl *wl, unsigned int k,
+				u16 chanspec)
+{
+	const struct b67_phy_ac_radar_th *th = b67_phy_ac_radar_th(chanspec);
 	u16 thresh = k == 4 ? 0x001f : 0x0008 * k;
 
-	b67_phy_write(wl, 0x025c, wl->ac.radar);
+	if (th) {
+		b67_phy_write(wl, 0x0255, th->thresh0);
+		b67_phy_write(wl, 0x0256, th->thresh1);
+		b67_phy_write(wl, 0x0266, th->thresh0);
+		b67_phy_write(wl, 0x0267, th->thresh1);
+		b67_phy_write(wl, 0x025d, 0x0000);
+		b67_phy_write(wl, 0x0259, 0x7f09);
+		b67_phy_write(wl, 0x025f, 0x5f88);
+		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_RADAR,
+				th->thresh1);
+		b67_phy_write(wl, 0x025c, 0x0001);
+		b67_phy_write(wl, 0x0260, 0x3206);
+		b67_phy_write(wl, 0x0264, 0x0141);
+	} else {
+		b67_phy_write(wl, 0x025c, wl->ac.radar);
+	}
 	b67_phy_write(wl, 0x025e, 0x34a3);
 	b67_phy_write(wl, 0x0260, 0x3237);
 	b67_phy_write(wl, 0x0261, 0x0014);
@@ -2568,6 +2639,9 @@ static void b67_phy_ac_radar_5g(struct b67_wl *wl, unsigned int k)
 	b67_phy_write(wl, 0x1171, 0x0014);
 	b67_phy_write(wl, 0x117f, 0x043d);
 	b67_phy_write(wl, 0x116f, 0xa000);
+	if (th)
+		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF1,
+				B67_LMAC_HOSTF1 | B67_HOSTF1_RADARW);
 }
 
 /*

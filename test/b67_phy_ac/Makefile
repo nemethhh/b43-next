@@ -36,6 +36,10 @@ KFLAGS := -nostdinc -I$(REPO)/b67-next -I$(REPO) $(KINC) -D__KERNEL__ -DMODULE \
           -Wno-unused-function -mno-red-zone -mgeneral-regs-only \
           -include $(REPO)/compat/compat.h
 
+# The radar detector's arming on DFS chanspecs, as Kbuild's B43_NEXT_B67_DFS=y
+B43_NEXT_B67_DFS ?= y
+KFLAGS += $(if $(filter y,$(B43_NEXT_B67_DFS)),-DCONFIG_B43_NEXT_B67_DFS=1)
+
 AUTOCONF := $(KG)/include/config/auto.conf
 KFLAGS += $(shell sed -n 's/^CONFIG_CC_MS_EXTENSIONS=//p' $(AUTOCONF))
 KFLAGS += $(if $(shell grep -s '^CONFIG_FUNCTION_TRACER=y' $(AUTOCONF)),-DCC_USING_FENTRY)

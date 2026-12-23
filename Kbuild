@@ -122,6 +122,14 @@ $(error b43-next: B43_NEXT_DFS=y needs a kernel with CFG80211_CERTIFICATION_ONUS
 endif
 b43n-opts += DFS
 endif
+# b67's BCM4366c0: its radar detector armed on DFS chanspecs, as its
+# firmware arms it. For tests only, not a certified radar detector.
+ifeq ($(B43_NEXT_B67_DFS),y)
+ifeq ($(CONFIG_CFG80211_CERTIFICATION_ONUS),)
+$(error b43-next: B43_NEXT_B67_DFS=y needs a kernel with CFG80211_CERTIFICATION_ONUS)
+endif
+b43n-opts += B67_DFS
+endif
 # Channel switch announcements in AP mode (hostapd's chan_switch).
 ifeq ($(B43_NEXT_CSA),y)
 b43n-opts += CSA

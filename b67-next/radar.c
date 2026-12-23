@@ -80,11 +80,6 @@ MODULE_PARM_DESC(ax_dfs,
 /* And of radar off: the bandwidth step's (3.1, 14 [M]) */
 #define B67_RADAR_THRESH1_OFF		0x0040
 
-/* b43's B43_SHM_SH_RADAR; with radar on, thresh1's value (3.2 [M]) */
-#define B67_SHM_SH_RADAR		0x0066
-/* b43's B43_HF_RADARW of SHM 0x5e, set with radar on (3.2, 12 [M]) */
-#define B67_HOSTF1_RADARW		0x2000
-
 /* Stock's poll interval (5: median 151.00 ms in all phases [M]) */
 #define B67_RADAR_POLL_MS		151
 

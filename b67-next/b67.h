@@ -154,9 +154,12 @@ enum {
 #define B67_SHM_SH_IFSCTL1		0x005A	/* IFSCTL1 copy */
 #define B67_SHM_SH_ANTSWAP		0x005C	/* Antenna swap threshold */
 #define B67_SHM_SH_HOSTF1		0x005E	/* Hostflags 1 for ucode options */
+/* b43's B43_HF_RADARW, set with the radar detector on (AX: dfs.md 3.2, 12) */
+#define  B67_HOSTF1_RADARW		0x2000
 #define B67_SHM_SH_HOSTF2		0x0060	/* Hostflags 2 for ucode options */
 #define B67_SHM_SH_HOSTF3		0x0062	/* Hostflags 3 for ucode options */
 
+#define B67_SHM_SH_RADAR		0x0066	/* b43's; thresh1 with radar on */
 #define B67_SHM_SH_HOSTF4		0x0078	/* Hostflags 4 for ucode options */
 #define B67_SHM_SH_AGING_THRSH		0x007C	/* How long a frame waits for the medium */
 #define B67_SHM_SH_CHAN			0x00A0	/* Current channel (low 8bit only); the chanspec on the AC-PHY */

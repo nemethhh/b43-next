@@ -159,6 +159,7 @@ int b67_phy_ac_init_chanspec(struct b67_wl *wl, u16 chanspec);
 int b67_phy_ac_switch_chanspec(struct b67_wl *wl, u16 chanspec);
 void b67_phy_ac_set_power(struct b67_wl *wl, int dbm);
 bool b67_phy_ac_vasip_ok(struct b67_wl *wl);
+bool b67_phy_ac_radar_known(u16 chanspec);
 
 /*
  * phy_ac.c's, for phy_ac_cal.c and radio_20693.c: a poll of a PHY or radio
