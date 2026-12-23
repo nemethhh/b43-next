@@ -1237,22 +1237,30 @@ static void b67_ac_tx_ampdu_retry(struct b67_ac_dma *d,
 }
 
 /*
- * The MPDUs of an A-MPDU's status that @sta did not get while it sleeps:
- * those that the microcode suppressed (object select 7, ac.c) and those that
- * it sent without an answer. They wait in the station's queue for its wake-up,
- * as the chip's firmware keeps them (trace I): no retry, no block ack request.
+ * The data frames of a status that @sta did not get while it sleeps: those
+ * that the microcode suppressed (object select 7, ac.c) and those that it sent
+ * without an answer. They wait in the station's queue for its wake-up, as the
+ * chip's firmware keeps them (trace I): no retry, no block ack request.
  * Not one that answers a PS-Poll: mac80211 waits for its status.
  */
 static void b67_ac_tx_hold(struct ieee80211_sta *sta,
-			   struct sk_buff_head *done, const u32 *w)
+			   struct sk_buff_head *done, const u32 *w, bool ampdu)
 {
 	struct b67_ac_sta *s = (void *)sta->drv_priv;
+	struct ieee80211_hdr *hdr;
 	struct sk_buff *skb, *tmp;
 
 	skb_queue_walk_safe(done, skb, tmp) {
-		if (b67_ac_txs_mpdu_acked(w, skb) ||
-		    IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_CTL_NO_PS_BUFFER)
+		hdr = (void *)skb->data;
+		if ((ampdu ? b67_ac_txs_mpdu_acked(w, skb) :
+			     w[0] & B67_AC_TXS_ACKED) ||
+		    !ieee80211_is_data_present(hdr->frame_control) ||
+		    IEEE80211_SKB_CB(skb)->flags &
+		    (IEEE80211_TX_CTL_NO_ACK | IEEE80211_TX_CTL_NO_PS_BUFFER))
 			continue;
+		/* It may have got the frame, and without a block ack window */
+		if (!ampdu)
+			hdr->frame_control |= cpu_to_le16(IEEE80211_FCTL_RETRY);
 		__skb_unlink(skb, done);
 		skb_queue_tail(&s->held, skb);
 	}
@@ -1332,7 +1340,7 @@ static void b67_ac_tx_done(struct b67_ac_dma *d, unsigned int fifo,
 	struct ieee80211_sta *sta;
 	struct sk_buff_head done;
 	struct sk_buff *skb;
-	bool wake, ampdu, asleep = false;
+	bool wake, ampdu, asleep;
 
 	__skb_queue_head_init(&done);
 	spin_lock_bh(&d->lock);
@@ -1368,20 +1376,17 @@ static void b67_ac_tx_done(struct b67_ac_dma *d, unsigned int fifo,
 					       skb->priority & IEEE80211_QOS_CTL_TID_MASK,
 					       FIELD_GET(B67_AC_TXS_TIME, w[7]),
 					       0);
-	if (ampdu) {
-		if (sta) {
-			asleep = READ_ONCE(((struct b67_ac_sta *)
-					    sta->drv_priv)->asleep);
-			b67_ac_tx_ampdu_rates(d->wl, sta, skb, w);
-			if (asleep)
-				b67_ac_tx_hold(sta, &done, w);
-			else
-				b67_ac_tx_ampdu_retry(d, sta, fifo, &done, w);
-		}
+	asleep = sta && b67_ac_sta_asleep(sta);
+	if (ampdu && sta)
+		b67_ac_tx_ampdu_rates(d->wl, sta, skb, w);
+	if (asleep)
+		b67_ac_tx_hold(sta, &done, w, ampdu);
+	else if (ampdu && sta)
+		b67_ac_tx_ampdu_retry(d, sta, fifo, &done, w);
+	if (ampdu)
 		b67_ac_tx_ampdu_report(&done, w);
-	} else {
+	else if (!skb_queue_empty(&done))
 		b67_ac_tx_report(skb, w);
-	}
 	while ((skb = __skb_dequeue(&done)))
 		ieee80211_tx_status_ni(d->wl->hw, skb);
 	rcu_read_unlock();
