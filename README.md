@@ -65,8 +65,8 @@ CFG80211_CERTIFICATION_ONUS, lets an AP on the AC-PHY run on radar
 channels (tested on the RT-AC66U B1 only, not a certified detector).
 `B43_NEXT_B67_DFS=y`, on such a kernel too, does the same for b67's
 BCM4366c0 on the DFS chanspecs whose thresholds its firmware's traces
-have, for tests only: its pulses are not decoded yet, so it detects no
-radar ([`docs/b67-4366c0-todo.md`](docs/b67-4366c0-todo.md)).
+have, for tests only: its detector is not certified and misses some radar
+pulses ([`docs/b67-4366c0-todo.md`](docs/b67-4366c0-todo.md)).
 `B43_NEXT_CSA=y` lets an AP switch channels with channel switch
 announcements (hostapd's `chan_switch`).
 `B43_NEXT_KERNEL_BUS=y` builds the driver alone, on the kernel's bcma and

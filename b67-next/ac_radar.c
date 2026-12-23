@@ -12,10 +12,10 @@
  * poll comes every 149.6-149.9 ms there: 870 polls in 263 of its reads of
  * the TSF, which it makes each second (efw-sweep 10).
  *
- * It detects no radar yet. Only the time of a record is decoded; its width
- * and whether it is radar-like are not known (b67_ac_radar_pulse()).
- * debugfs radar_simulate reports one, for the tests of the CAC and of the
- * channel switch after a detection.
+ * The meaning of a record (b67_ac_radar_pulse()) was measured between the two
+ * radios of one AP-344, not with a real radar signal: what it misses is in
+ * docs/b67-4366c0-todo.md. debugfs radar_simulate reports a radar, for the
+ * tests of the CAC and of the channel switch after a detection.
  */
 
 #include <linux/debugfs.h>
@@ -95,23 +95,22 @@ void b67_ac_radar_wiphy(struct wiphy *wiphy)
 /*
  * A record as a pulse of radar_ac.c. Its time is in words 0, 1 and 3 as in
  * the BCM4360's entries (radar_ac.h), in 50 ns units at 20 and at 80 MHz,
- * 30 bits at 80 MHz: fitted against the TSF of the firmware's reads, 49.3 to
- * 49.9 ns in each of the six DFS segments, and at 80 MHz word 0 stays under
- * 0x4000 and wraps there. That word 3 bits 3:0 are the low bits, as on the
- * BCM4360, is an inference. Shifted to 12.5 ns, the 30-bit time keeps its
+ * 30 bits at 80 MHz. Shifted to 12.5 ns, the 30-bit time keeps its
  * differences modulo 2^32, as radar_ac.c takes them.
  *
- * The width and whether the pulse is radar-like are not known: the traces
- * have no known pulse. Until they are, each pulse goes 0 wide and not
- * coherent, which the matcher never reports.
+ * Its width is word 2 bits 7:0 and, below them, word 1 bits 15:12, in 50 ns
+ * units at both widths (the BCM4360's unit follows the channel's width).
+ * Word 3 bit 5 is set on a tone from 1 us up, and clear on noise. Both were
+ * measured with pulses that one radio of an AP-344 sent to the other on
+ * channel 36.
  */
 static void b67_ac_radar_pulse(const u16 *w, struct b43_radar_pulse *p)
 {
 	u32 t = (u32)w[0] << 16 | (u32)(w[1] & 0x0fff) << 4 | (w[3] & 0x000f);
 
 	p->ts = t << 2;
-	p->width = 0;
-	p->coherent = false;
+	p->width = ((w[2] & 0x00ff) << 4 | w[1] >> 12) / 4;
+	p->coherent = w[3] & 0x0020;
 }
 
 /* The words of a FIFO's count, and its counts */

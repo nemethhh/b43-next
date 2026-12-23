@@ -1773,7 +1773,7 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 			   &wl->ac_dev->dma_errs);
 	if (wl->ac_dev->radar) {
 		b67_ac_radar_debugfs(wl->ac_dev->radar);
-		dev_warn(&core->dev, "B43_NEXT_B67_DFS: radar channels for tests only, not a certified detector; it detects no radar yet\n");
+		dev_warn(&core->dev, "B43_NEXT_B67_DFS: radar channels for tests only, not a certified detector\n");
 	}
 	dev_info(&core->dev, "BCM4366c0, rev 65: %s\n",
 		 b67_chanspec_2g(wl->chanspec) ? "2.4 GHz" : "5 GHz");
