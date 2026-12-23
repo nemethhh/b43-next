@@ -20,6 +20,11 @@ struct sk_buff;
 #define B67_AC_TX_FIFOS		4
 /* Then that of the group frames after a beacon */
 #define B67_AC_TX_GROUP		4
+/*
+ * Of the frames from mac80211's TX queues, in flight in a FIFO: a block ack
+ * window
+ */
+#define B67_AC_TX_INFLIGHT	64
 /* The rate blocks of a TX header */
 #define B67_AC_TX_RATES_MAX	4
 
@@ -44,6 +49,7 @@ void b67_ac_dma_post(struct b67_ac_dma *d);
 void b67_ac_dma_stop(struct b67_ac_dma *d);
 int b67_ac_dma_tx(struct b67_ac_dma *d, struct ieee80211_sta *sta,
 		  struct sk_buff *skb, bool group);
+unsigned int b67_ac_dma_queued(struct b67_ac_dma *d, u8 ac);
 bool b67_ac_dma_group_empty(struct b67_ac_dma *d);
 bool b67_ac_dma_sta_queued(struct b67_ac_dma *d, struct ieee80211_sta *sta);
 void b67_ac_dma_awake(struct b67_ac_dma *d, struct ieee80211_sta *sta);

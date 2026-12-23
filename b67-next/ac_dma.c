@@ -37,8 +37,6 @@
 #include "xmit.h"
 
 #define B67_AC_DESCS		256	/* 4 KiB, inside an 8 KiB boundary */
-/* Of a FIFO's frames from mac80211 in flight: a block ack window */
-#define B67_AC_TX_INFLIGHT	64
 #define B67_AC_RING_BYTES	(B67_AC_DESCS * sizeof(struct b67_dmadesc64))
 #define B67_AC_RINGS		(2 * B67_LMAC_TX_FIFOS_MAX + \
 				 B67_LMAC_RX_FIFOS_MAX)
@@ -1100,10 +1098,19 @@ int b67_ac_dma_tx(struct b67_ac_dma *d, struct ieee80211_sta *sta,
 
 	spin_lock_bh(&d->lock);
 	err = __b67_ac_dma_tx(d, sta, skb, fifo);
-	if (!group && b67_ac_txq_len(&d->txq[fifo]) >= B67_AC_TX_INFLIGHT)
-		ieee80211_stop_queue(d->wl->hw, skb_get_queue_mapping(skb));
 	spin_unlock_bh(&d->lock);
 	return err;
+}
+
+/* The frames in flight in the FIFO of mac80211's access category @ac */
+unsigned int b67_ac_dma_queued(struct b67_ac_dma *d, u8 ac)
+{
+	unsigned int len;
+
+	spin_lock_bh(&d->lock);
+	len = b67_ac_txq_len(&d->txq[B67_AC_TX_FIFOS - 1 - ac]);
+	spin_unlock_bh(&d->lock);
+	return len;
 }
 
 bool b67_ac_dma_group_empty(struct b67_ac_dma *d)
@@ -1289,9 +1296,6 @@ void b67_ac_dma_awake(struct b67_ac_dma *d, struct ieee80211_sta *sta)
 		if ((key && key != READ_ONCE(s->ptk)) ||
 		    __b67_ac_dma_tx(d, sta, skb, fifo))
 			__skb_queue_tail(&drop, skb);
-		else if (b67_ac_txq_len(&d->txq[fifo]) >= B67_AC_TX_INFLIGHT)
-			ieee80211_stop_queue(d->wl->hw,
-					     skb_get_queue_mapping(skb));
 	}
 	spin_unlock_bh(&d->lock);
 	ieee80211_purge_tx_queue(d->wl->hw, &drop);
@@ -1342,12 +1346,10 @@ static void b67_ac_tx_done(struct b67_ac_dma *d, unsigned int fifo,
 	struct ieee80211_sta *sta;
 	struct sk_buff_head done;
 	struct sk_buff *skb;
-	bool wake, ampdu, asleep;
+	bool ampdu, asleep;
 
 	__skb_queue_head_init(&done);
 	spin_lock_bh(&d->lock);
-	wake = fifo != B67_AC_TX_GROUP &&
-	       b67_ac_txq_len(q) >= B67_AC_TX_INFLIGHT;
 	for (; n && q->skb[slot]; n--) {
 		skb = q->skb[slot];
 		q->skb[slot] = NULL;
@@ -1395,31 +1397,25 @@ static void b67_ac_tx_done(struct b67_ac_dma *d, unsigned int fifo,
 	/* Its frames may all be back now: ac.c's object select 7 */
 	if (asleep)
 		b67_ac_ps_kick(d->wl);
-	spin_lock_bh(&d->lock);
-	wake &= b67_ac_txq_len(q) < B67_AC_TX_INFLIGHT;
-	spin_unlock_bh(&d->lock);
-	if (wake) {
-		ieee80211_wake_queue(d->wl->hw,
-				     B67_AC_TX_FIFOS - 1 - fifo);
-		b67_ac_tx_pull(d->wl, B67_AC_TX_FIFOS - 1 - fifo);
-	}
 }
 
 /*
  * The TX statuses waiting: each two passes over XMITSTAT_0..3, the first
  * word's bit 0 saying one is there, as rev 42's (b43-next's
- * b43_txstatus_read_ac()) and as efw-full's 36 have them
+ * b43_txstatus_read_ac()) and as efw-full's 36 have them. Then a round for new
+ * frames, once for each FIFO that had any.
  */
 void b67_ac_dma_txstatus(struct b67_ac_dma *d)
 {
 	struct b67_wl *wl = d->wl;
+	unsigned long pull = 0;
 	unsigned int i, fifo;
 	u32 w[8];
 
 	for (;;) {
 		w[0] = b67_read32(wl, B67_MMIO_XMITSTAT_0);
 		if (!(w[0] & B67_AC_TXS_VALID))
-			return;
+			break;
 		for (i = 1; i < 8; i++)
 			w[i] = b67_read32(wl, B67_MMIO_XMITSTAT_0 + 4 * (i % 4));
 		if (unlikely(READ_ONCE(d->log.recs)))
@@ -1431,7 +1427,10 @@ void b67_ac_dma_txstatus(struct b67_ac_dma *d)
 			       (w[0] >> (16 + B67_AC_FID_SLOT_SHIFT)) %
 			       B67_AC_DESCS,
 			       max(FIELD_GET(B67_AC_TXS_MPDUS, w[0]), 1), w);
+		pull |= BIT(fifo);
 	}
+	for_each_set_bit(fifo, &pull, B67_AC_TX_FIFOS)
+		b67_ac_tx_pull(wl, B67_AC_TX_FIFOS - 1 - fifo);
 }
 
 /*

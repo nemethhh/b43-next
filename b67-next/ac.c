@@ -303,6 +303,7 @@ static int b67_ac_up(struct b67_wl *wl)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
 	int err;
+	u8 ac;
 
 	err = b67_ac_core_up(wl);
 	if (!err)
@@ -340,8 +341,9 @@ static int b67_ac_up(struct b67_wl *wl)
 	m->up = true;
 	m->ticks = 0;
 	m->txerr_ticks = 0;
-	/* Those that a full FIFO stopped before a down or a hang */
-	ieee80211_wake_queues(wl->hw);
+	/* The frames that waited for a TX status before a down or a hang */
+	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
+		b67_ac_tx_pull(wl, ac);
 	wiphy_delayed_work_queue(wl->hw->wiphy, &m->watchdog,
 				 msecs_to_jiffies(B67_AC_WATCHDOG_MS));
 	dev_info(&wl->core->dev, "up on chanspec 0x%04x, microcode %u.%u, temperature sums %u %u %u %u\n",
@@ -617,10 +619,9 @@ static void b67_ac_op_tx(struct ieee80211_hw *hw,
 }
 
 /*
- * As ieee80211_handle_wake_tx_queue(), but also called after a TX status. With
- * airtime fairness a round on a full FIFO ends at its first TX queue, and
- * ieee80211_wake_queue() wakes only that one: if its station has left, the
- * others would wait for their next frame.
+ * Frames of mac80211's TX queues as long as the FIFO has room, in the order of
+ * airtime. A round comes for each new frame and after TX statuses, so a FIFO
+ * that is full always brings another one.
  */
 void b67_ac_tx_pull(struct b67_wl *wl, u8 ac)
 {
@@ -632,7 +633,8 @@ void b67_ac_tx_pull(struct b67_wl *wl, u8 ac)
 	spin_lock_bh(&m->pull_lock);
 	rcu_read_lock();
 	ieee80211_txq_schedule_start(wl->hw, ac);
-	while ((txq = ieee80211_next_txq(wl->hw, ac))) {
+	while (b67_ac_dma_queued(m->dma, ac) < B67_AC_TX_INFLIGHT &&
+	       (txq = ieee80211_next_txq(wl->hw, ac))) {
 		/*
 		 * Its station fell asleep during a round, which put the queue
 		 * back. mac80211 schedules it again after the wake-up call.
@@ -640,7 +642,8 @@ void b67_ac_tx_pull(struct b67_wl *wl, u8 ac)
 		if (txq->sta && b67_ac_sta_asleep(txq->sta))
 			continue;
 		control.sta = txq->sta;
-		while ((skb = ieee80211_tx_dequeue(wl->hw, txq)))
+		while (b67_ac_dma_queued(m->dma, ac) < B67_AC_TX_INFLIGHT &&
+		       (skb = ieee80211_tx_dequeue(wl->hw, txq)))
 			b67_ac_op_tx(wl->hw, &control, skb);
 		ieee80211_return_txq(wl->hw, txq, false);
 	}
