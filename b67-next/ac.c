@@ -63,6 +63,8 @@
 #define B67_AC_GROUP_MAX	128	/* Frames waiting for a DTIM beacon */
 #define B67_AC_REKEY_MS		100	/* The longest wait for a new key */
 #define B67_AC_RX_FIFO_IRQS	0x5	/* FIFOs 0 and 2 */
+/* No 160 MHz frame without a beacon of the AP in this time */
+#define B67_AC_160_BEACON	(HZ / 2)
 
 /*
  * The microcode's beamforming block: its address in words at 0x00b0, slot 0
@@ -114,6 +116,11 @@ struct b67_ac_dev {
 	struct wiphy_delayed_work rekey_work;
 	bool up;
 	struct b67_ac_radar *radar;	/* With B43_NEXT_B67_DFS */
+	/* Of a station, with B43_NEXT_B67_160: see b67_ac_tx_160() */
+	bool authorized;
+	bool cal_160;		/* Calibrated at 160 MHz since the PHY's init */
+	u8 bssid[ETH_ALEN];
+	unsigned long beacon_rx;	/* The AP's last one, in jiffies */
 };
 
 static struct ieee80211_rate b67_ac_rates[] = {
@@ -238,8 +245,34 @@ static int b67_ac_calibrate(struct b67_wl *wl)
 	err = b67_phy_ac_calibrate(wl);
 	wl->ac_dev->cal_due = err;
 	b67_phy_ac_tpc_hold(wl);
+	if (b67_phy_ac_160(wl->ac.chanspec))
+		WRITE_ONCE(wl->ac_dev->cal_160, !err);
 	b67_lmac_resume(wl);
 	return err;
+}
+
+/*
+ * Whether a frame may be 160 MHz wide, and so on the AP's radar channels too:
+ * the AP detects radar for its stations, so only while its beacons come, and
+ * only of a station that it has let in
+ */
+bool b67_ac_tx_160(struct b67_wl *wl)
+{
+	const struct b67_ac_dev *m = wl->ac_dev;
+
+	return IS_ENABLED(CONFIG_B43_NEXT_B67_160) &&
+	       b67_phy_ac_160(wl->chanspec) && READ_ONCE(m->authorized) &&
+	       READ_ONCE(m->cal_160) &&
+	       time_before(jiffies, READ_ONCE(m->beacon_rx) + B67_AC_160_BEACON);
+}
+
+/* In the IRQ thread */
+void b67_ac_rx_beacon(struct b67_wl *wl, const u8 *bssid)
+{
+	struct b67_ac_dev *m = wl->ac_dev;
+
+	if (ether_addr_equal(bssid, m->bssid))
+		WRITE_ONCE(m->beacon_rx, jiffies);
 }
 
 static irqreturn_t b67_ac_irq(int irq, void *data)
@@ -383,6 +416,7 @@ static int b67_ac_up(struct b67_wl *wl)
 	b67_lmac_enable(wl);
 	/* The calibration comes with the channel: b67_ac_config_chan() */
 	m->cal_due = true;
+	m->cal_160 = false;
 	err = b67_ac_tempsense(wl);
 	if (!err)
 		err = b67_ac_irq_on(wl);
@@ -506,6 +540,7 @@ static void b67_ac_down(struct b67_wl *wl)
 		WRITE_ONCE(((struct b67_ac_sta *)m->bfee->drv_priv)->bfm, false);
 	m->bfee = NULL;
 	m->ps_sta = NULL;
+	WRITE_ONCE(m->authorized, false);
 	ieee80211_iterate_stations_mtx(wl->hw, b67_ac_ps_purge, wl);
 	/* The reset clears the key table; a restart sets mac80211's keys again */
 	bitmap_zero(wl->rx_keys, B67_RX_KEYS);
@@ -759,17 +794,25 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 	if (err)
 		return err;
 	wl->chanspec = chanspec;
-	if (b67_phy_ac_radar_known(chanspec))
+	/*
+	 * After 160 MHz a switch is enough for a scan's visit. An init leaves
+	 * nothing of it on the channel to stay on.
+	 */
+	if (b67_phy_ac_radar_known(chanspec) ||
+	    (wl->ac.was_160 && !b67_phy_ac_160(chanspec) &&
+	     !(wl->hw->conf.flags & IEEE80211_CONF_OFFCHANNEL)))
 		err = -EOPNOTSUPP;
 	else
 		err = b67_phy_ac_switch_chanspec(wl, chanspec);
 	if (err == -EOPNOTSUPP) {
 		/* The PHY comes up only with its width in the I/O control */
-		b67_ioctl_maskset(wl->core, ~B67_BCMA_IOCTL_PHY_BW,
+		b67_ioctl_maskset(wl->core,
+				  ~(B67_BCMA_IOCTL_PHY_BW | B67_IOCTL_BW_160),
 				  b67_phy_ax_ioctl_bw(chanspec));
 		err = b67_phy_ac_init_chanspec(wl, chanspec);
 		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_CHAN, chanspec);
 		wl->ac_dev->cal_due = true;
+		wl->ac_dev->cal_160 = false;
 		/* The init clears the interrupt mask */
 		if (READ_ONCE(wl->ac_dev->irq_on))
 			b67_write32(wl, B67_MMIO_GEN_IRQ_MASK, B67_AC_IRQS);
@@ -986,7 +1029,9 @@ static void b67_ac_op_remove_interface(struct ieee80211_hw *hw,
 /*
  * A calibration, which makes tones, only on a channel where the driver may
  * transmit, after the PHY's init. On a radar channel it waits for the AP's
- * start after the CAC (b67_ac_ap_changed()). A running AP switches only to one
+ * start after the CAC (b67_ac_ap_changed()), at 160 MHz, which has radar
+ * channels, for the AP's leave (b67_ac_op_sta_state()): the firmware does not
+ * wait, and calibrates before it authenticates. A running AP switches only to one
  * that is past its CAC. With B43_NEXT_B67_DFS, an AP on a radar channel needs
  * the detector's thresholds of the chanspec: an error here fails mac80211's
  * channel context, and with it the CAC.
@@ -1007,6 +1052,10 @@ static int b67_ac_config_chan(struct b67_wl *wl,
 		return -EINVAL;
 	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->ap)
 		tx_ok = true;
+	/* An AP there would need a radar detector of both halves */
+	if (b67_phy_ac_160(chanspec) && m->vif &&
+	    m->vif->type == NL80211_IFTYPE_AP)
+		return -EINVAL;
 	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->vif &&
 	    m->vif->type == NL80211_IFTYPE_AP &&
 	    !(wl->hw->conf.flags & IEEE80211_CONF_OFFCHANNEL) &&
@@ -1024,7 +1073,11 @@ static int b67_ac_config_chan(struct b67_wl *wl,
 		err = b67_ac_set_chanspec(wl, chanspec);
 	}
 	wl->chanspec = chanspec;
-	if (!err && m->up && m->cal_due && tx_ok)
+	if (b67_phy_ac_160(chanspec))
+		tx_ok = m->authorized && !m->cal_160;
+	else
+		tx_ok = tx_ok && m->cal_due;
+	if (!err && m->up && tx_ok)
 		err = b67_ac_calibrate(wl);
 	b67_ac_radar_check(wl);
 	return err;
@@ -1168,6 +1221,16 @@ static void b67_ac_txbf_unlink(struct b67_wl *wl, struct ieee80211_sta *sta)
 	m->bfee = NULL;
 }
 
+/* Of a station: its AP lets it in, or not any more */
+static void b67_ac_sta_authorized(struct b67_wl *wl, bool on)
+{
+	struct b67_ac_dev *m = wl->ac_dev;
+
+	WRITE_ONCE(m->authorized, on);
+	if (on && m->up && b67_phy_ac_160(wl->chanspec) && !m->cal_160)
+		b67_ac_calibrate(wl);
+}
+
 static int b67_ac_op_sta_state(struct ieee80211_hw *hw,
 			       struct ieee80211_vif *vif,
 			       struct ieee80211_sta *sta,
@@ -1188,7 +1251,27 @@ static int b67_ac_op_sta_state(struct ieee80211_hw *hw,
 		b67_ac_txbf_link(hw->priv, vif, sta);
 	else if (old_state == IEEE80211_STA_AUTHORIZED)
 		b67_ac_txbf_unlink(hw->priv, sta);
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_160) &&
+	    vif->type == NL80211_IFTYPE_STATION)
+		b67_ac_sta_authorized(wl, new_state == IEEE80211_STA_AUTHORIZED);
 	return 0;
+}
+
+/*
+ * The AP of a station announces a channel switch. At 160 MHz it can be for a
+ * radar, so the station does not stay for the countdown: with the error
+ * mac80211 disconnects at once.
+ */
+static int b67_ac_op_pre_channel_switch(struct ieee80211_hw *hw,
+					struct ieee80211_vif *vif,
+					struct ieee80211_channel_switch *ch_switch)
+{
+	struct b67_wl *wl = hw->priv;
+
+	if (vif->type != NL80211_IFTYPE_STATION || !b67_phy_ac_160(wl->chanspec))
+		return 0;
+	WRITE_ONCE(wl->ac_dev->authorized, false);
+	return -EOPNOTSUPP;
 }
 
 /*
@@ -1318,10 +1401,12 @@ static void b67_ac_op_bss_info_changed(struct ieee80211_hw *hw,
 	}
 	if (!(changed & BSS_CHANGED_BSSID))
 		return;
-	if (conf->bssid && !is_zero_ether_addr(conf->bssid))
+	if (conf->bssid && !is_zero_ether_addr(conf->bssid)) {
 		b67_amt_write(wl, B67_AMT_BSSID, conf->bssid, B67_AMT_F_BSSID_STA);
-	else
+		ether_addr_copy(wl->ac_dev->bssid, conf->bssid);
+	} else {
 		b67_amt_write(wl, B67_AMT_BSSID, NULL, 0);
+	}
 }
 
 #define B67_AC_FIFS	(FIF_FCSFAIL | FIF_CONTROL | FIF_OTHER_BSS | \
@@ -1368,6 +1453,7 @@ static const struct ieee80211_ops b67_ac_ops = {
 	.set_key		= b67_ac_op_set_key,
 	.ampdu_action		= b67_ac_op_ampdu_action,
 	.sta_state		= b67_ac_op_sta_state,
+	.pre_channel_switch	= b67_ac_op_pre_channel_switch,
 	.sta_notify		= b67_ac_op_sta_notify,
 	.release_buffered_frames = b67_ac_op_release_buffered_frames,
 };
@@ -1403,6 +1489,8 @@ static void b67_ac_band_caps(struct b67_wl *wl,
 	 */
 	unsigned int nrx = hweight8(b67_phy_ac_rxcores(wl)) ? : 1;
 	unsigned int ntx = b67_phy_ac_txchains(wl);
+	const bool w160 = IS_ENABLED(CONFIG_B43_NEXT_B67_160) &&
+			  band->band == NL80211_BAND_5GHZ;
 
 	ht->ht_supported = true;
 	ht->cap = IEEE80211_HT_CAP_LDPC_CODING |
@@ -1433,6 +1521,16 @@ static void b67_ac_band_caps(struct b67_wl *wl,
 		vht->cap |= IEEE80211_VHT_CAP_SU_BEAMFORMER_CAPABLE |
 			    (B67_PHY_AC_CORES - 1) <<
 			    IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_SHIFT;
+	/*
+	 * At 160 MHz each 80 MHz has two RF cores. Without the extended NSS
+	 * of 802.11-2020 9.4.2.157.2 the two streams are for all widths.
+	 */
+	if (w160) {
+		vht->cap |= IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_160MHZ |
+			    IEEE80211_VHT_CAP_SHORT_GI_160;
+		nrx = min(nrx, 2);
+		ntx = min(ntx, 2);
+	}
 	vht->vht_mcs.rx_mcs_map = b67_ac_vht_map(nrx);
 	vht->vht_mcs.tx_mcs_map = b67_ac_vht_map(ntx);
 }
@@ -1448,8 +1546,14 @@ static bool b67_ac_wide_known(unsigned int chan, unsigned int bw)
 /* The widths of 20 MHz channel @chan: those that the PHY has rows of */
 static u32 b67_ac_chan_flags(unsigned int chan)
 {
-	u32 flags = IEEE80211_CHAN_NO_160MHZ;
+	/* The 160 MHz channel that has @chan, of 36 to 64 and 100 to 128 */
+	const unsigned int c160 = chan < 100 ? 50 : 114;
+	u32 flags = 0;
 
+	/* Without the option, or of 114, whose upper half has no rows */
+	if (!IS_ENABLED(CONFIG_B43_NEXT_B67_160) || chan > c160 + 14 ||
+	    !b67_ac_wide_known(c160, B67_CHANSPEC_BW_160))
+		flags |= IEEE80211_CHAN_NO_160MHZ;
 	if (!b67_ac_wide_known(chan - 2, B67_CHANSPEC_BW_40))
 		flags |= IEEE80211_CHAN_NO_HT40MINUS;
 	if (!b67_ac_wide_known(chan + 2, B67_CHANSPEC_BW_40))

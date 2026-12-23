@@ -13,5 +13,7 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip);
 void b67_ac_remove(struct bcmn_device *core);
 void b67_ac_ps_kick(struct b67_wl *wl);
 void b67_ac_tx_pull(struct b67_wl *wl, u8 ac);
+bool b67_ac_tx_160(struct b67_wl *wl);
+void b67_ac_rx_beacon(struct b67_wl *wl, const u8 *bssid);
 
 #endif /* B67_AC_H_ */

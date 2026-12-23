@@ -127,7 +127,8 @@
 #define B67_AC_TXP0_BFM		0x0008	/* Beamformed, as b43's AC cores */
 #define B67_AC_TXP0_SHORT_PRE	0x0010	/* CCK's short preamble, as b43's */
 #define B67_AC_TXP0_CORES	0x03C0
-#define B67_AC_TXP0_BW		GENMASK(15, 14)	/* 0 20 MHz, 1 40, 2 80 */
+#define B67_AC_TXP0_CORES_01	0x00C0	/* Those of the lower half, at 160 MHz */
+#define B67_AC_TXP0_BW		GENMASK(15, 14)	/* 0 20 MHz, 1 40, 2 80, 3 160 */
 /* Word 2 of a VHT rate; of an HT one the MCS */
 #define B67_AC_TXP2_MCS		GENMASK(3, 0)
 #define B67_AC_TXP2_NSS		GENMASK(6, 4)	/* Streams - 1 */
@@ -527,13 +528,16 @@ static bool b67_ac_tx_rate_ok(const struct ieee80211_tx_rate *r)
 	return r->idx < B67_PHY_AC_OFDM_RATES;
 }
 
-/* The width of a frame at @r, 0 20 MHz, 1 40, 2 80, in the channel's */
+/* The width of a frame at @r, 0 20 MHz, 1 40, 2 80, 3 160, in the channel's */
 static unsigned int b67_ac_tx_rate_bw(const struct b67_wl *wl,
 				      const struct ieee80211_tx_rate *r)
 {
 	unsigned int bw = 0;
 
-	if (r->flags & IEEE80211_TX_RC_80_MHZ_WIDTH)
+	/* First: b67_ac_tx_rates_160() leaves the flag of 80 MHz on */
+	if (r->flags & IEEE80211_TX_RC_160_MHZ_WIDTH)
+		bw = 3;
+	else if (r->flags & IEEE80211_TX_RC_80_MHZ_WIDTH)
 		bw = 2;
 	else if (r->flags & IEEE80211_TX_RC_40_MHZ_WIDTH)
 		bw = 1;
@@ -541,8 +545,31 @@ static unsigned int b67_ac_tx_rate_bw(const struct b67_wl *wl,
 }
 
 static const u8 b67_ac_rate_bws[B67_PHY_AC_BWS] = {
-	RATE_INFO_BW_20, RATE_INFO_BW_40, RATE_INFO_BW_80,
+	RATE_INFO_BW_20, RATE_INFO_BW_40, RATE_INFO_BW_80, RATE_INFO_BW_160,
 };
+
+/*
+ * minstrel_ht has no rates of 160 MHz. So its rates of 80 MHz go to the AP at
+ * 160 where that is allowed: it learns what they carry there. With both flags
+ * mac80211 counts the airtime of 160 MHz and minstrel_ht finds its rate.
+ */
+static void b67_ac_tx_rates_160(struct b67_wl *wl,
+				const struct ieee80211_sta *sta,
+				struct ieee80211_tx_info *info)
+{
+	const bool w160 = sta && b67_ac_tx_160(wl) &&
+			  sta->deflink.bandwidth == IEEE80211_STA_RX_BW_160;
+	struct ieee80211_tx_rate *r = info->control.rates;
+	unsigned int i;
+
+	for (i = 0; i < IEEE80211_TX_MAX_RATES && r[i].idx >= 0; i++) {
+		/* Also of a frame that is sent again */
+		r[i].flags &= ~IEEE80211_TX_RC_160_MHZ_WIDTH;
+		if (w160 && r[i].flags & IEEE80211_TX_RC_VHT_MCS &&
+		    r[i].flags & IEEE80211_TX_RC_80_MHZ_WIDTH)
+			r[i].flags |= IEEE80211_TX_RC_160_MHZ_WIDTH;
+	}
+}
 
 /*
  * A rate of the band's legacy ones, @idx from 0 on: on 2.4 GHz CCK's 1, 2,
@@ -747,10 +774,17 @@ static void b67_ac_txh_rates(struct b67_wl *wl, struct b67_ac_txh *h,
 			memset(r, 0, sizeof(*r));
 			break;
 		}
-		r->phy_ctl[0] |= cpu_to_le16(B67_AC_TXP0_NOT_SOUNDING |
-					     B67_AC_TXP0_CORES);
-		/* The primary channel in the frame's width, as b43's AC cores */
 		bw = FIELD_GET(B67_AC_TXP0_BW, le16_to_cpu(r->phy_ctl[0]));
+		/*
+		 * At 160 MHz a narrower frame is in the lower half, where RF
+		 * cores 2 and 3 are not. The firmware does so for VHT frames,
+		 * but not for legacy ones (trace T1).
+		 */
+		r->phy_ctl[0] |= cpu_to_le16(B67_AC_TXP0_NOT_SOUNDING |
+					     (bw < 3 && b67_phy_ac_160(wl->chanspec) ?
+					      B67_AC_TXP0_CORES_01 :
+					      B67_AC_TXP0_CORES));
+		/* The primary channel in the frame's width, as b43's AC cores */
 		r->phy_ctl[1] |= cpu_to_le16(FIELD_GET(B67_CHANSPEC_SB,
 						       wl->chanspec) >> bw);
 		r->fbw_info = cpu_to_le16(B67_AC_FBW_INFO);
@@ -758,8 +792,9 @@ static void b67_ac_txh_rates(struct b67_wl *wl, struct b67_ac_txh *h,
 		 * mac80211 has its threshold in use_rts alone for an MCS. A
 		 * station in dynamic SM power save turns on its other chains
 		 * at an RTS (802.11-2020 11.2.6); minstrel_ht's probes ask none.
+		 * Before each 160 MHz frame the firmware sends one (trace T1).
 		 */
-		if (info->control.use_rts ||
+		if (info->control.use_rts || bw == 3 ||
 		    rates[i].flags & IEEE80211_TX_RC_USE_RTS_CTS ||
 		    (dyn_smps && b67_ac_rate_nss(&rates[i]) > 1)) {
 			rts = b67_ac_tx_basic_rate(wl, info, &rates[i]);
@@ -1097,6 +1132,8 @@ static int __b67_ac_dma_tx(struct b67_ac_dma *d, struct ieee80211_sta *sta,
 	}
 	if (!win)
 		info->flags &= ~IEEE80211_TX_CTL_AMPDU;
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_160))
+		b67_ac_tx_rates_160(d->wl, sta, info);
 	epoch = b67_ac_tx_epoch(&q->run, skb, win);
 	b67_ac_txh_fill(d, sta, skb, slot << B67_AC_FID_SLOT_SHIFT | fifo, win);
 	map = dma_map_single(d->dev, skb->data, skb->len, DMA_TO_DEVICE);
@@ -1608,6 +1645,8 @@ static void b67_ac_rx_rate(const u8 *plcp, u16 phy0,
 			rs->bw = RATE_INFO_BW_40;
 		else if ((a1 & 0x3) == 2)
 			rs->bw = RATE_INFO_BW_80;
+		else if ((a1 & 0x3) == 3)
+			rs->bw = RATE_INFO_BW_160;
 		if (a2 & 0x1)
 			rs->enc_flags |= RX_ENC_FLAG_SHORT_GI;
 		break;
@@ -1667,6 +1706,7 @@ static void b67_ac_rx_frame(struct b67_ac_dma *d, struct b67_ac_rxq *q,
 	u16 phy0 = get_unaligned_le16(h + B67_AC_RXH_PHY0);
 	u16 s1 = get_unaligned_le16(h + B67_AC_RXH_STATUS1);
 	unsigned int pad = s1 & B67_AC_RXS1_PAD ? B67_AC_RX_PAD : 0;
+	const struct ieee80211_hdr *hdr;
 	const u8 *plcp;
 
 	if (len < pad + B67_AC_PLCP_LEN + 10 + FCS_LEN ||
@@ -1701,6 +1741,11 @@ static void b67_ac_rx_frame(struct b67_ac_dma *d, struct b67_ac_rxq *q,
 	}
 	rs->freq = b67_ac_rx_freq(h, phy0, rs);
 	skb_pull(skb, B67_AC_RXHDR_LEN + pad + B67_AC_PLCP_LEN);
+	hdr = (const void *)skb->data;
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_160) &&
+	    !(rs->flag & RX_FLAG_FAILED_FCS_CRC) &&
+	    ieee80211_is_beacon(hdr->frame_control))
+		b67_ac_rx_beacon(wl, hdr->addr3);
 	ieee80211_rx_napi(wl->hw, NULL, skb, &d->napi);
 }
 

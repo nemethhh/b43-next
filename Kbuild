@@ -131,6 +131,11 @@ $(error b43-next: B43_NEXT_B67_DFS=y needs a kernel with CFG80211_CERTIFICATION_
 endif
 b43n-opts += B67_DFS
 endif
+# 160 MHz on b67's BCM4366c0, on 36 to 64 as a station of an AP that detects
+# radar itself. For tests only: not tried on air yet.
+ifeq ($(B43_NEXT_B67_160),y)
+b43n-opts += B67_160
+endif
 # Channel switch announcements in AP mode (hostapd's chan_switch).
 ifeq ($(B43_NEXT_CSA),y)
 b43n-opts += CSA

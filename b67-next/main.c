@@ -6632,6 +6632,11 @@ int b67_chandef_chanspec(const struct cfg80211_chan_def *def)
 	case NL80211_CHAN_WIDTH_80:
 		bw = 2;
 		break;
+	case NL80211_CHAN_WIDTH_160:
+		if (!IS_ENABLED(CONFIG_B43_NEXT_B67_160))
+			return -EOPNOTSUPP;
+		bw = 3;
+		break;
 	default:
 		return -EOPNOTSUPP;
 	}
