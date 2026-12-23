@@ -122,8 +122,9 @@ $(error b43-next: B43_NEXT_DFS=y needs a kernel with CFG80211_CERTIFICATION_ONUS
 endif
 b43n-opts += DFS
 endif
-# b67's BCM4366c0: its radar detector armed on DFS chanspecs, as its
-# firmware arms it. For tests only, not a certified radar detector.
+# Radar channels in AP mode on b67's BCM4366c0: the detector armed and
+# polled as its firmware does it, but its pulses are not decoded yet, so it
+# detects no radar. For tests only, not a certified radar detector.
 ifeq ($(B43_NEXT_B67_DFS),y)
 ifeq ($(CONFIG_CFG80211_CERTIFICATION_ONUS),)
 $(error b43-next: B43_NEXT_B67_DFS=y needs a kernel with CFG80211_CERTIFICATION_ONUS)
@@ -206,4 +207,5 @@ include $(src)/b67-next/files.mk
 b43-next-$(CONFIG_B43_NEXT_PHY_AX) += $(addprefix b67-next/,$(b67n-src:.c=.o))
 ifeq ($(CONFIG_B43_NEXT_PHY_AX)$(CONFIG_B43_NEXT_PHY_AC),yy)
 b43-next-y += $(addprefix b67-next/,$(b67n-ac:.c=.o))
+b43-next-$(CONFIG_B43_NEXT_B67_DFS) += $(addprefix b67-next/,$(b67n-ac-dfs:.c=.o))
 endif

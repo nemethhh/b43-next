@@ -30,6 +30,7 @@
 #include "ac_beacon.h"
 #include "ac_dma.h"
 #include "ac_key.h"
+#include "ac_radar.h"
 #include "b67.h"
 #include "dma.h"
 #include "lmac.h"
@@ -112,6 +113,7 @@ struct b67_ac_dev {
 	struct wiphy_work ps_work;
 	struct wiphy_delayed_work rekey_work;
 	bool up;
+	struct b67_ac_radar *radar;	/* With B43_NEXT_B67_DFS */
 };
 
 static struct ieee80211_rate b67_ac_rates[] = {
@@ -332,6 +334,21 @@ static void b67_ac_filter_write(struct b67_wl *wl)
 		      wl->ac_dev->filter);
 }
 
+/*
+ * The radar poll: while an AP is on a DFS chanspec where the init armed the
+ * detector, but not in its scans of other channels. The firmware polls only
+ * on DFS chanspecs too (askey-rtv1907 efw-sweep 12-15 and 17: armed, no poll).
+ */
+static void b67_ac_radar_check(struct b67_wl *wl)
+{
+	struct b67_ac_dev *m = wl->ac_dev;
+
+	b67_ac_radar_poll_on(m->radar, m->up && m->vif &&
+			     m->vif->type == NL80211_IFTYPE_AP &&
+			     !(wl->hw->conf.flags & IEEE80211_CONF_OFFCHANNEL) &&
+			     b67_phy_ac_radar_known(wl->ac.chanspec));
+}
+
 static int b67_ac_up(struct b67_wl *wl)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
@@ -372,6 +389,7 @@ static int b67_ac_up(struct b67_wl *wl)
 		goto fail;
 	b67_ac_filter_write(wl);
 	m->up = true;
+	b67_ac_radar_check(wl);
 	m->ticks = 0;
 	m->txerr_ticks = 0;
 	/* The frames that waited for a TX status before a down or a hang */
@@ -470,6 +488,7 @@ static void b67_ac_down(struct b67_wl *wl)
 	if (!m->up)
 		return;
 	m->up = false;
+	b67_ac_radar_check(wl);
 	wiphy_delayed_work_cancel(wl->hw->wiphy, &m->watchdog);
 	wiphy_delayed_work_cancel(wl->hw->wiphy, &m->beacon);
 	wiphy_work_cancel(wl->hw->wiphy, &m->ps_work);
@@ -696,7 +715,11 @@ static void b67_ac_group_work(struct wiphy *wiphy, struct wiphy_work *work)
 	}
 }
 
-/* A chanspec change: a switch where the PHY has one, an init otherwise */
+/*
+ * A chanspec change: a switch where the PHY has one, an init otherwise. An
+ * init also where it arms the radar detector: the firmware arms it in an
+ * up's init, and its switches arm nothing (phy_ac.c).
+ */
 static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 {
 	int err;
@@ -705,7 +728,10 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 	if (err)
 		return err;
 	wl->chanspec = chanspec;
-	err = b67_phy_ac_switch_chanspec(wl, chanspec);
+	if (b67_phy_ac_radar_known(chanspec))
+		err = -EOPNOTSUPP;
+	else
+		err = b67_phy_ac_switch_chanspec(wl, chanspec);
 	if (err == -EOPNOTSUPP) {
 		/* The PHY comes up only with its width in the I/O control */
 		b67_ioctl_maskset(wl->core, ~B67_BCMA_IOCTL_PHY_BW,
@@ -904,6 +930,7 @@ static int b67_ac_op_add_interface(struct ieee80211_hw *hw,
 	m->vif = vif;
 	if (m->up)
 		b67_amt_write(wl, B67_AMT_SELF, vif->addr, B67_AMT_F_SELF);
+	b67_ac_radar_check(wl);
 	return 0;
 }
 
@@ -916,6 +943,7 @@ static void b67_ac_op_remove_interface(struct ieee80211_hw *hw,
 	if (vif != m->vif)
 		return;
 	m->vif = NULL;
+	b67_ac_radar_check(wl);
 	if (m->up) {
 		b67_amt_write(wl, B67_AMT_SELF, NULL, 0);
 		b67_amt_write(wl, B67_AMT_BSSID, NULL, 0);
@@ -923,15 +951,19 @@ static void b67_ac_op_remove_interface(struct ieee80211_hw *hw,
 }
 
 /*
- * There is no radar detection: a calibration, which makes tones, only on a
- * channel where the driver may transmit, after the PHY's init
+ * A calibration, which makes tones, only on a channel where the driver may
+ * transmit, after the PHY's init. On a radar channel it waits for the AP's
+ * start after the CAC (b67_ac_ap_changed()). A running AP switches only to one
+ * that is past its CAC. With B43_NEXT_B67_DFS, an AP on a radar channel needs
+ * the detector's thresholds of the chanspec: an error here fails mac80211's
+ * channel context, and with it the CAC.
  */
 static int b67_ac_config_chan(struct b67_wl *wl,
 			      const struct cfg80211_chan_def *def)
 {
-	const bool tx_ok = !(def->chan->flags & (IEEE80211_CHAN_DISABLED |
-						 IEEE80211_CHAN_NO_IR |
-						 IEEE80211_CHAN_RADAR));
+	bool tx_ok = !(def->chan->flags & (IEEE80211_CHAN_DISABLED |
+					   IEEE80211_CHAN_NO_IR |
+					   IEEE80211_CHAN_RADAR));
 	int chanspec = b67_chandef_chanspec(def);
 	struct b67_ac_dev *m = wl->ac_dev;
 	int err = 0;
@@ -940,6 +972,18 @@ static int b67_ac_config_chan(struct b67_wl *wl,
 		return chanspec;
 	if (!b67_phy_ac_chanspec_known(chanspec))
 		return -EINVAL;
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->ap)
+		tx_ok = true;
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->vif &&
+	    m->vif->type == NL80211_IFTYPE_AP &&
+	    !(wl->hw->conf.flags & IEEE80211_CONF_OFFCHANNEL) &&
+	    cfg80211_chandef_dfs_required(wl->hw->wiphy, def,
+					  NL80211_IFTYPE_AP) > 0 &&
+	    !b67_phy_ac_radar_known(chanspec)) {
+		dev_warn(&wl->core->dev, "chanspec 0x%04x: no radar thresholds for an AP\n",
+			 chanspec);
+		return -EINVAL;
+	}
 	if (m->up && chanspec != wl->chanspec) {
 		/* The template is still the old channel's: b67_ac_ap_changed() */
 		if (m->ap && m->ap->bss_conf.csa_active)
@@ -949,6 +993,7 @@ static int b67_ac_config_chan(struct b67_wl *wl,
 	wl->chanspec = chanspec;
 	if (!err && m->up && m->cal_due && tx_ok)
 		err = b67_ac_calibrate(wl);
+	b67_ac_radar_check(wl);
 	return err;
 }
 
@@ -996,6 +1041,13 @@ static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 
 	if (changed & BSS_CHANGED_BEACON_ENABLED) {
 		m->ap = conf->enable_beacon ? vif : NULL;
+		/*
+		 * After a CAC: the channel's calibration, as the firmware
+		 * makes it after the 402 radar polls of its CAC (efw-sweep
+		 * 09 and 10, efw-sweep-dfs20 01)
+		 */
+		if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->ap && m->cal_due)
+			b67_ac_calibrate(wl);
 		if (m->ap) {
 			b67_ac_beacon_work(wl->hw->wiphy, &m->beacon.work);
 			b67_ac_bss_start(wl, conf);
@@ -1372,6 +1424,15 @@ static u32 b67_ac_chan_flags(unsigned int chan)
 	    !b67_ac_wide_known(chan + 2, B67_CHANSPEC_BW_80) &&
 	    !b67_ac_wide_known(chan + 6, B67_CHANSPEC_BW_80))
 		flags |= IEEE80211_CHAN_NO_80MHZ;
+	/*
+	 * The DFS channels have rows of 80 MHz but none of 40 MHz. hostapd
+	 * starts no 80 MHz AP where the primary's 40 MHz pair is not allowed.
+	 * A 40 MHz chandef there still gets -EINVAL.
+	 */
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
+	    !(flags & IEEE80211_CHAN_NO_80MHZ))
+		flags &= (chan - 36) / 4 % 2 ? ~IEEE80211_CHAN_NO_HT40MINUS :
+					       ~IEEE80211_CHAN_NO_HT40PLUS;
 	return flags;
 }
 
@@ -1565,6 +1626,15 @@ static int b67_ac_of_addr(struct bcmn_device *core, u8 *addr)
 	return err;
 }
 
+/* The radar types to match follow the DFS region (b67_ac_radar_region()) */
+static void b67_ac_reg_notifier(struct wiphy *wiphy,
+				struct regulatory_request *request)
+{
+	struct b67_wl *wl = wiphy_to_ieee80211_hw(wiphy)->priv;
+
+	b67_ac_radar_region(wl->ac_dev->radar, request->dfs_region);
+}
+
 int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 {
 	struct ieee80211_hw *hw;
@@ -1631,6 +1701,16 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	err = b67_ac_pick_band(wl);
 	if (err)
 		goto err_fw;
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
+	    !b67_chanspec_2g(wl->chanspec)) {
+		wl->ac_dev->radar = b67_ac_radar_alloc(wl);
+		if (!wl->ac_dev->radar) {
+			err = -ENOMEM;
+			goto err_fw;
+		}
+		b67_ac_radar_wiphy(hw->wiphy);
+		hw->wiphy->reg_notifier = b67_ac_reg_notifier;
+	}
 
 	hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |
 				     BIT(NL80211_IFTYPE_AP) |
@@ -1670,12 +1750,17 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 			   &wl->ac_dev->rx_uflows);
 	debugfs_create_x32("b67_dma_errors", 0400, hw->wiphy->debugfsdir,
 			   &wl->ac_dev->dma_errs);
+	if (wl->ac_dev->radar) {
+		b67_ac_radar_debugfs(wl->ac_dev->radar);
+		dev_warn(&core->dev, "B43_NEXT_B67_DFS: radar channels for tests only, not a certified detector; it detects no radar yet\n");
+	}
 	dev_info(&core->dev, "BCM4366c0, rev 65: %s\n",
 		 b67_chanspec_2g(wl->chanspec) ? "2.4 GHz" : "5 GHz");
 	return 0;
 
 err_fw:
 	b67_release_all_fw(wl);
+	b67_ac_radar_free(wl->ac_dev->radar);
 err_dma:
 	b67_ac_dma_free(wl->ac_dev->dma);
 err_free:
@@ -1690,6 +1775,7 @@ void b67_ac_remove(struct bcmn_device *core)
 
 	ieee80211_unregister_hw(hw);
 	b67_release_all_fw(wl);
+	b67_ac_radar_free(wl->ac_dev->radar);
 	b67_ac_dma_free(wl->ac_dev->dma);
 	ieee80211_free_hw(hw);
 }

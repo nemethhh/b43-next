@@ -12,3 +12,5 @@ b67n-src	:= main.c fw.c beacon.c xmit.c rx.c txrec.c rc.c plcp.c m2m.c \
 b67n-ac		:= phy_ac.c tables_phy_ac.c tables_phy_ac_2g.c phy_ac_cal.c \
 		   radio_20693.c lmac.c ac.c \
 		   ac_dma.c ac_beacon.c ac_key.c
+# Its radar poll, with B43_NEXT_B67_DFS
+b67n-ac-dfs	:= ac_radar.c
