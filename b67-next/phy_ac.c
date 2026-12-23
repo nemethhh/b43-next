@@ -3602,6 +3602,47 @@ static int b67_phy_ac_class_power_2g(struct b67_wl *wl, unsigned int bw,
 }
 
 /*
+ * About 13 dB under the entry where the AP-344's radio 0 has 2 dBm a core
+ * (0x47 to 0x4b)
+ */
+#define B67_PHY_AC_TXGAIN_HOLD	0x60
+
+/*
+ * Whether each TX power loop has a TSSI. Without one a loop estimates 0 for
+ * every frame and ends at entry 0 of the gains, the highest, whatever its
+ * target is: radio 1 of the AP-344 on 5 GHz.
+ */
+bool b67_phy_ac_tpc_check(struct b67_wl *wl)
+{
+	unsigned int core;
+
+	for (core = 0; core < B67_PHY_AC_CORES; core++)
+		if (b67_phy_ac_rxchain(wl) & BIT(core) &&
+		    b67_phy_read(wl, B67_PHY_AC_TPC_EST +
+				 core * B67_PHY_AC_CORE_STRIDE) ==
+		    B67_PHY_AC_TPC_EST_VALID)
+			wl->ac.tpc_lost = true;
+	return !wl->ac.tpc_lost;
+}
+
+/*
+ * After a loop without a TSSI: the loops off and a low gain, in place of what
+ * an init, a switch or a calibration set. With the MAC suspended or off.
+ */
+void b67_phy_ac_tpc_hold(struct b67_wl *wl)
+{
+	unsigned int core;
+
+	if (!wl->ac.tpc_lost)
+		return;
+	b67_phy_clear(wl, B67_PHY_AC_TPC, B67_PHY_AC_TPC_ON);
+	b67_phy_ac_tbl_lock(wl);
+	for (core = 0; core < B67_PHY_AC_CORES; core++)
+		b67_phy_ac_txgain_load(wl, core, B67_PHY_AC_TXGAIN_HOLD);
+	b67_phy_ac_tbl_unlock(wl);
+}
+
+/*
  * The TX power, @dbm of all RF cores together, 6 dB over each one's. A rate
  * gets @dbm or the power of its class, whichever is lower, as an offset under
  * the target, which is the highest one. As the firmware, which writes the
@@ -3656,4 +3697,5 @@ void b67_phy_ac_set_power(struct b67_wl *wl, int dbm)
 		b67_phy_ac_rate_word(wl, direct[i], B67_PHY_AC_RATE_PO,
 				     wl->ac.rate_po[i]);
 	}
+	b67_phy_ac_tpc_hold(wl);
 }

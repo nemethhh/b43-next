@@ -56,6 +56,7 @@
  * which a channel switch writes from the estimate
  */
 #define B67_PHY_AC_TPC_EST			0x640	/* Read only */
+#define  B67_PHY_AC_TPC_EST_VALID		0x8000
 #define  B67_PHY_AC_TPC_EST_INDEX		0x7f00
 #define B67_PHY_AC_TPC_START			0x644
 #define  B67_PHY_AC_TPC_START_SET		0x1000
@@ -138,6 +139,8 @@ struct b67_phy_ac {
 	u16 ucode_patch;
 	/* The band of the chanspec being programmed, or of the last one */
 	bool band_2g;
+	/* A TX power loop had no TSSI: b67_phy_ac_tpc_check() */
+	bool tpc_lost;
 	/* Both VASIP files are there: each up loads them (and it beamforms) */
 	bool vasip;
 	/*
@@ -158,6 +161,8 @@ bool b67_phy_ac_chanspec_known(u16 chanspec);
 int b67_phy_ac_init_chanspec(struct b67_wl *wl, u16 chanspec);
 int b67_phy_ac_switch_chanspec(struct b67_wl *wl, u16 chanspec);
 void b67_phy_ac_set_power(struct b67_wl *wl, int dbm);
+bool b67_phy_ac_tpc_check(struct b67_wl *wl);
+void b67_phy_ac_tpc_hold(struct b67_wl *wl);
 bool b67_phy_ac_vasip_ok(struct b67_wl *wl);
 bool b67_phy_ac_radar_known(u16 chanspec);
 

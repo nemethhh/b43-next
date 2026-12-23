@@ -237,6 +237,7 @@ static int b67_ac_calibrate(struct b67_wl *wl)
 		return err;
 	err = b67_phy_ac_calibrate(wl);
 	wl->ac_dev->cal_due = err;
+	b67_phy_ac_tpc_hold(wl);
 	b67_lmac_resume(wl);
 	return err;
 }
@@ -531,6 +532,18 @@ static void b67_ac_irq_missed(struct b67_wl *wl)
 	m->irqs_seen = irqs;
 }
 
+/* With a TX power loop that has no TSSI, a low gain instead. Logged once */
+static void b67_ac_tpc_watch(struct b67_wl *wl)
+{
+	if (wl->ac.tpc_lost || b67_phy_ac_tpc_check(wl))
+		return;
+	dev_err(&wl->core->dev, "a TX power loop has no TSSI: loops off, low fixed gain\n");
+	if (b67_lmac_suspend(wl))
+		return;
+	b67_phy_ac_tpc_hold(wl);
+	b67_lmac_resume(wl);
+}
+
 /* Each error bit of the FIFOs' DMA engines is logged once */
 static void b67_ac_dma_errors(struct b67_wl *wl)
 {
@@ -649,6 +662,7 @@ static void b67_ac_watchdog(struct wiphy *wiphy, struct wiphy_work *work)
 		b67_ac_tempsense(wl);
 	b67_ac_irq_missed(wl);
 	b67_ac_dma_errors(wl);
+	b67_ac_tpc_watch(wl);
 	stalled = b67_ac_tx_watch(wl);
 	if ((b67_ac_hung(wl) || stalled) && b67_ac_restart_due(wl)) {
 		dev_err(&wl->core->dev, "restart: interrupt reason 0x%08x, state 0x%04x, PHY TX errors for %u s%s\n",
