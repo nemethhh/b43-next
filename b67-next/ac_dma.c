@@ -295,6 +295,8 @@ struct b67_ac_dma {
 	spinlock_t lock;		/* The transmit queues and INDQSEL */
 	struct b67_ac_txq txq[B67_AC_TXQS];
 	struct b67_ac_rxq rxq[B67_LMAC_RX_FIFOS_MAX];
+	struct net_device *napi_dev;
+	struct napi_struct napi;	/* Only for GRO */
 	struct b67_ac_log log;
 };
 
@@ -353,6 +355,13 @@ static int b67_ac_rx_refill(struct b67_ac_dma *d, unsigned int fifo,
 	return 0;
 }
 
+/* Not used: b67_ac_dma_rx() has the NAPI for GRO only and never schedules it */
+static int b67_ac_rx_poll(struct napi_struct *napi, int budget)
+{
+	napi_complete(napi);
+	return 0;
+}
+
 struct b67_ac_dma *b67_ac_dma_alloc(struct b67_wl *wl)
 {
 	struct b67_ac_dma *d;
@@ -360,6 +369,15 @@ struct b67_ac_dma *b67_ac_dma_alloc(struct b67_wl *wl)
 	d = kzalloc(sizeof(*d), GFP_KERNEL);
 	if (!d)
 		return NULL;
+	d->napi_dev = alloc_netdev_dummy(0);
+	if (!d->napi_dev) {
+		kfree(d);
+		return NULL;
+	}
+	/* Without busy polling, which would schedule it */
+	set_bit(NAPI_STATE_NO_BUSY_POLL, &d->napi.state);
+	netif_napi_add(d->napi_dev, &d->napi, b67_ac_rx_poll);
+	napi_enable(&d->napi);
 	d->wl = wl;
 	d->dev = wl->core->dma_dev;
 	d->ext = bcmn_core_dma_translation(wl->core);
@@ -372,6 +390,9 @@ struct b67_ac_dma *b67_ac_dma_alloc(struct b67_wl *wl)
 
 void b67_ac_dma_free(struct b67_ac_dma *d)
 {
+	napi_disable(&d->napi);
+	netif_napi_del(&d->napi);
+	free_netdev(d->napi_dev);
 	kvfree(d->log.recs);
 	kfree(d);
 }
@@ -1654,7 +1675,7 @@ static void b67_ac_rx_frame(struct b67_ac_dma *d, struct b67_ac_rxq *q,
 	}
 	rs->freq = b67_ac_rx_freq(h, phy0, rs);
 	skb_pull(skb, B67_AC_RXHDR_LEN + pad + B67_AC_PLCP_LEN);
-	ieee80211_rx_ni(wl->hw, skb);
+	ieee80211_rx_napi(wl->hw, NULL, skb, &d->napi);
 }
 
 /*
@@ -1748,7 +1769,8 @@ bool b67_ac_dma_pending(struct b67_ac_dma *d)
 /*
  * Each receive FIFO's frames up to its current descriptor; B67_AC_RX_POSTED
  * buffers stay posted from the next one on. Without a new buffer a frame is
- * dropped, and its own buffer goes back, still mapped.
+ * dropped, and its own buffer goes back, still mapped. The NAPI is only for
+ * GRO, which merges the packets of a batch.
  */
 void b67_ac_dma_rx(struct b67_ac_dma *d)
 {
@@ -1756,6 +1778,8 @@ void b67_ac_dma_rx(struct b67_ac_dma *d)
 	unsigned int f, cur, n;
 	u16 rcv;
 
+	local_bh_disable();
+	napi_schedule_prep(&d->napi);
 	for (f = 0; f < B67_LMAC_RX_FIFOS_MAX; f++) {
 		struct b67_ac_rxq *q = &d->rxq[f];
 
@@ -1785,6 +1809,8 @@ void b67_ac_dma_rx(struct b67_ac_dma *d)
 					(q->next + B67_AC_RX_POSTED) %
 					B67_AC_DESCS)));
 	}
+	napi_complete_done(&d->napi, 0);
+	local_bh_enable();
 }
 
 /* The records a read of b67_txlog took, then the drops after them */
