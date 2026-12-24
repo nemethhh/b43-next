@@ -423,6 +423,8 @@ static int b67_ac_up(struct b67_wl *wl)
 	b67_ioctl_maskset(wl->core, ~0, B67_BCMA_IOCTL_MACPHYCLKEN);
 	/* As a switch. The microcode refuses frames for another chanspec */
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_CHAN, wl->chanspec);
+	/* Again: the first, just after the core's reset, can miss the width */
+	b67_ac_phy_reset(wl->core, wl->chanspec);
 	err = b67_phy_ac_init_chanspec(wl, wl->chanspec);
 	if (!err && b67_phy_ac_160(wl->chanspec))
 		err = b67_phy_ac_idle_tssi_160(wl);
