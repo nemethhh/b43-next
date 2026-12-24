@@ -407,6 +407,7 @@ struct b67_ac_radar *b67_ac_radar_alloc(struct b67_wl *wl)
 	/* A 0.5 us pulse reads 0.4 us or more; pulses go missing under load */
 	r->match.min_width = 2;
 	r->match.need_pct = 60;
+	r->match.skip_frames = true;
 	return r;
 }
 

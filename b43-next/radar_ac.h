@@ -87,6 +87,8 @@ struct b43_radar {
 	 */
 	unsigned int min_width;
 	unsigned int need_pct;
+	/* Leave out the starts of Wi-Fi frames, see b43_radar_frame(). */
+	bool skip_frames;
 	/* One poll's entries of each FIFO, decoded. */
 	struct b43_radar_pulse fifo[2][B43_RADAR_FIFO_PULSES];
 	unsigned int nfifo[2];
@@ -94,6 +96,9 @@ struct b43_radar {
 	struct b43_radar_pulse hist[B43_RADAR_HISTORY];
 	unsigned int head;
 	unsigned int n;
+	/* skip_frames: a poll's last pulse, until the next poll. */
+	struct b43_radar_pulse last;
+	bool held;
 	/* Polls matched since the reset. */
 	unsigned int poll;
 	/*

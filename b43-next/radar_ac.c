@@ -188,6 +188,7 @@ void b43_radar_reset(struct b43_radar *r)
 	r->nfifo[1] = 0;
 	r->head = 0;
 	r->n = 0;
+	r->held = false;
 	r->poll = 0;
 	r->long_head = 0;
 	r->long_n = 0;
@@ -461,6 +462,39 @@ b43_radar_add(struct b43_radar *r, const struct b43_radar_pulse *p)
 	return NULL;
 }
 
+/*
+ * The start of an OFDM frame, its 16 us of training fields, can come as a
+ * pulse of its own, with another entry 13-18 us after it for the rest. No
+ * radar type has two pulses closer than 150 us.
+ */
+#define B43_RADAR_FRAME_WIDTH	12	/* 2.4 us */
+#define B43_RADAR_FRAME_MIN	B43_RADAR_US(8)
+#define B43_RADAR_FRAME_MAX	B43_RADAR_US(25)
+
+/*
+ * Whether pulse p is the start of a frame: whether an entry of FIFO 0 from
+ * i on, or of FIFO 1 from j on, comes where the rest of the frame would.
+ */
+static bool b43_radar_frame(const struct b43_radar *r,
+			    const struct b43_radar_pulse *p,
+			    unsigned int i, unsigned int j)
+{
+	unsigned int k[2] = { i, j }, f;
+
+	if (!r->skip_frames || p->width > B43_RADAR_FRAME_WIDTH)
+		return false;
+	for (f = 0; f < 2; f++)
+		for (; k[f] < r->nfifo[f]; k[f]++) {
+			s32 d = r->fifo[f][k[f]].ts - p->ts;
+
+			if (d > (s32)B43_RADAR_FRAME_MAX)
+				break;
+			if (d >= (s32)B43_RADAR_FRAME_MIN)
+				return true;
+		}
+	return false;
+}
+
 const struct b43_radar_type *b43_radar_match(struct b43_radar *r)
 {
 	const struct b43_radar_type *seen = NULL;
@@ -481,8 +515,19 @@ const struct b43_radar_type *b43_radar_match(struct b43_radar *r)
 	 * the time from bringing old pulses back.
 	 */
 	if (!r->nfifo[0] && !r->nfifo[1]) {
+		if (r->held)
+			seen = b43_radar_add(r, &r->last);
+		r->held = false;
 		r->n = 0;
-		return NULL;
+		return seen;
+	}
+	/* Go on with the pulse that waited for the entry after it. */
+	if (r->held) {
+		cur = r->last;
+		part_ts = cur.ts;
+		part_w = cur.width;
+		have = true;
+		r->held = false;
 	}
 
 	/*
@@ -527,15 +572,24 @@ const struct b43_radar_type *b43_radar_match(struct b43_radar *r)
 				cur.coherent |= p->coherent;
 				continue;
 			}
-			seen = b43_radar_add(r, &cur);
+			/* p is the entry before i or before j. */
+			if (!b43_radar_frame(r, &cur, i ? i - 1 : 0,
+					     j ? j - 1 : 0))
+				seen = b43_radar_add(r, &cur);
 		}
 		cur = *p;
 		part_ts = p->ts;
 		part_w = p->width;
 		have = true;
 	}
-	if (!seen && have)
-		seen = b43_radar_add(r, &cur);
+	if (!seen && have) {
+		if (r->skip_frames && cur.width <= B43_RADAR_FRAME_WIDTH) {
+			r->last = cur;
+			r->held = true;
+		} else {
+			seen = b43_radar_add(r, &cur);
+		}
+	}
 
 	r->nfifo[0] = 0;
 	r->nfifo[1] = 0;
