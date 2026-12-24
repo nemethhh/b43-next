@@ -52,7 +52,7 @@ struct b67_ac_radar {
 	struct wiphy_delayed_work poll;
 	unsigned long match_at;	/* The next call of the matcher, in jiffies */
 	bool on;
-	u16 chanspec;		/* The matcher's, reset at a change */
+	u16 chanspec;		/* The matcher's, 0: b67_ac_radar_drop() */
 	enum b43_radar_region region;	/* Of b67_ac_radar_region() */
 	struct b43_radar match;
 	/* The poll's words */
@@ -245,6 +245,7 @@ static void b67_ac_radar_work(struct wiphy *wiphy, struct wiphy_work *work)
 	if (!r->on)
 		return;
 	if (r->chanspec != wl->ac.chanspec) {
+		b67_ac_radar_read(r);
 		b43_radar_reset(&r->match);
 		r->chanspec = wl->ac.chanspec;
 	}
@@ -265,6 +266,16 @@ static void b67_ac_radar_work(struct wiphy *wiphy, struct wiphy_work *work)
 }
 
 /*
+ * An init or a calibration fills both FIFOs with records of its own: the next
+ * look, 10 ms later at most, drops them. Under the wiphy's lock.
+ */
+void b67_ac_radar_drop(struct b67_ac_radar *r)
+{
+	if (r)
+		r->chanspec = 0;
+}
+
+/*
  * The poll on or off, under the wiphy's lock: on while an AP is on a DFS
  * chanspec where the init armed the detector (ac.c)
  */
@@ -273,6 +284,7 @@ void b67_ac_radar_poll_on(struct b67_ac_radar *r, bool on)
 	if (!r || r->on == on)
 		return;
 	r->on = on;
+	b67_ac_radar_drop(r);
 	r->match_at = jiffies + msecs_to_jiffies(B43_RADAR_POLL_MS);
 	if (on)
 		wiphy_delayed_work_queue(r->wl->hw->wiphy, &r->poll,

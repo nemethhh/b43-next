@@ -298,6 +298,7 @@ static int b67_ac_calibrate(struct b67_wl *wl)
 	if (b67_phy_ac_160(wl->ac.chanspec))
 		WRITE_ONCE(wl->ac_dev->cal_160, !err);
 	b67_lmac_resume(wl);
+	b67_ac_radar_drop(wl->ac_dev->radar);
 	return err;
 }
 

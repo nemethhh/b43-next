@@ -14,6 +14,7 @@ struct b67_ac_radar *b67_ac_radar_alloc(struct b67_wl *wl);
 void b67_ac_radar_free(struct b67_ac_radar *r);
 void b67_ac_radar_wiphy(struct wiphy *wiphy);
 void b67_ac_radar_poll_on(struct b67_ac_radar *r, bool on);
+void b67_ac_radar_drop(struct b67_ac_radar *r);
 void b67_ac_radar_region(struct b67_ac_radar *r,
 			 enum nl80211_dfs_regions region);
 void b67_ac_radar_debugfs(struct b67_ac_radar *r);
@@ -32,6 +33,10 @@ static inline void b67_ac_radar_wiphy(struct wiphy *wiphy)
 }
 
 static inline void b67_ac_radar_poll_on(struct b67_ac_radar *r, bool on)
+{
+}
+
+static inline void b67_ac_radar_drop(struct b67_ac_radar *r)
 {
 }
 
