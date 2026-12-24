@@ -781,7 +781,7 @@ static void b67_ac_group_work(struct wiphy *wiphy, struct wiphy_work *work)
 		if (!skb_queue_empty(&m->group))
 			hdr->frame_control |=
 				cpu_to_le16(IEEE80211_FCTL_MOREDATA);
-		if (b67_ac_dma_tx(m->dma, NULL, skb, true))
+		if (b67_ac_dma_tx(m->dma, NULL, skb, true, false))
 			ieee80211_free_txskb(hw, skb);
 	}
 }
@@ -922,9 +922,9 @@ static void b67_ac_rekey_work(struct wiphy *wiphy, struct wiphy_work *work)
 		b67_ac_tx_pull(hw->priv, ac);
 }
 
-static void b67_ac_op_tx(struct ieee80211_hw *hw,
-			 struct ieee80211_tx_control *control,
-			 struct sk_buff *skb)
+/* With @more b67_ac_dma_kick() follows */
+static void b67_ac_tx(struct ieee80211_hw *hw, struct ieee80211_sta *sta,
+		      struct sk_buff *skb, bool more)
 {
 	struct b67_wl *wl = hw->priv;
 	struct b67_ac_dev *m = wl->ac_dev;
@@ -936,20 +936,27 @@ static void b67_ac_op_tx(struct ieee80211_hw *hw,
 			ieee80211_free_txskb(hw, skb);
 		return;
 	}
-	if (control->sta)
-		b67_ac_rekey_start(wl, control->sta, skb);
-	if (!m->up || b67_ac_dma_tx(m->dma, control->sta, skb, false))
+	if (sta)
+		b67_ac_rekey_start(wl, sta, skb);
+	if (!m->up || b67_ac_dma_tx(m->dma, sta, skb, false, more))
 		ieee80211_free_txskb(hw, skb);
+}
+
+static void b67_ac_op_tx(struct ieee80211_hw *hw,
+			 struct ieee80211_tx_control *control,
+			 struct sk_buff *skb)
+{
+	b67_ac_tx(hw, control->sta, skb, false);
 }
 
 /*
  * Frames of mac80211's TX queues as long as the FIFO has room, in the order of
  * airtime. A round comes for each new frame and after TX statuses, so a FIFO
- * that is full always brings another one.
+ * that is full always brings another one. The FIFO is kicked once for the
+ * frames of a TX queue.
  */
 void b67_ac_tx_pull(struct b67_wl *wl, u8 ac)
 {
-	struct ieee80211_tx_control control = {};
 	struct b67_ac_dev *m = wl->ac_dev;
 	struct ieee80211_txq *txq;
 	struct sk_buff *skb;
@@ -967,10 +974,11 @@ void b67_ac_tx_pull(struct b67_wl *wl, u8 ac)
 			continue;
 		if (txq->sta && b67_ac_rekey_wait(m, txq))
 			continue;
-		control.sta = txq->sta;
 		while (b67_ac_dma_queued(m->dma, ac) < B67_AC_TX_INFLIGHT &&
 		       (skb = ieee80211_tx_dequeue(wl->hw, txq)))
-			b67_ac_op_tx(wl->hw, &control, skb);
+			b67_ac_tx(wl->hw, txq->sta, skb, true);
+		if (m->up)
+			b67_ac_dma_kick(m->dma);
 		ieee80211_return_txq(wl->hw, txq, false);
 	}
 	ieee80211_txq_schedule_end(wl->hw, ac);
@@ -1374,7 +1382,7 @@ static void b67_ac_op_release_buffered_frames(struct ieee80211_hw *hw,
 	/* Not with a key that mac80211 has replaced, as b67_ac_dma_awake() */
 	key = info->control.hw_key;
 	if (!m->up || (key && key != READ_ONCE(s->ptk)) ||
-	    b67_ac_dma_tx(m->dma, sta, skb, false)) {
+	    b67_ac_dma_tx(m->dma, sta, skb, false, false)) {
 		ieee80211_free_txskb(hw, skb);
 		ieee80211_sta_eosp(sta);
 	}

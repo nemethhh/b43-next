@@ -60,7 +60,8 @@ int b67_ac_dma_start(struct b67_ac_dma *d, struct b67_lmac_rings *rings);
 void b67_ac_dma_post(struct b67_ac_dma *d);
 void b67_ac_dma_stop(struct b67_ac_dma *d);
 int b67_ac_dma_tx(struct b67_ac_dma *d, struct ieee80211_sta *sta,
-		  struct sk_buff *skb, bool group);
+		  struct sk_buff *skb, bool group, bool more);
+void b67_ac_dma_kick(struct b67_ac_dma *d);
 unsigned int b67_ac_dma_queued(struct b67_ac_dma *d, u8 ac);
 struct sk_buff *b67_ac_dma_held(struct ieee80211_sta *sta, u8 tid, bool *more);
 bool b67_ac_dma_group_empty(struct b67_ac_dma *d);

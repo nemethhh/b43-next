@@ -299,6 +299,7 @@ struct b67_ac_dma {
 	u32 ext;			/* The PCIe address extension */
 	spinlock_t lock;		/* The transmit queues and INDQSEL */
 	struct b67_ac_txq txq[B67_AC_TXQS];
+	unsigned long unrung;		/* FIFOs with frames before their kick */
 	struct b67_ac_rxq rxq[B67_LMAC_RX_FIFOS_MAX];
 	struct net_device *napi_dev;
 	struct napi_struct napi;	/* Only for GRO */
@@ -432,6 +433,7 @@ int b67_ac_dma_start(struct b67_ac_dma *d, struct b67_lmac_rings *rings)
 		}
 	}
 	memset(d->txq, 0, sizeof(d->txq));
+	d->unrung = 0;
 	memset(d->rxq, 0, sizeof(d->rxq));
 	for (i = 0; i < B67_LMAC_TX_FIFOS_MAX; i++) {
 		rings->tx[i] = b67_ac_desc_bus(d, i, 0);
@@ -1124,8 +1126,28 @@ static void b67_ac_tx_kick(struct b67_ac_dma *d, unsigned int fifo)
 						  head)));
 }
 
-/* A frame, of the @group FIFO or of its access category's */
-/* With the lock. After an error the frame stays the caller's */
+/* After the last of the frames posted, with the lock */
+static void __b67_ac_dma_kick(struct b67_ac_dma *d)
+{
+	unsigned int fifo;
+
+	for_each_set_bit(fifo, &d->unrung, B67_AC_TXQS)
+		b67_ac_tx_kick(d, fifo);
+	d->unrung = 0;
+}
+
+/* At the end of a turn of frames posted with @more */
+void b67_ac_dma_kick(struct b67_ac_dma *d)
+{
+	spin_lock_bh(&d->lock);
+	__b67_ac_dma_kick(d);
+	spin_unlock_bh(&d->lock);
+}
+
+/*
+ * With the lock. __b67_ac_dma_kick() must follow before the lock's end, or
+ * b67_ac_dma_kick(). After an error the frame stays the caller's.
+ */
 static int __b67_ac_dma_tx(struct b67_ac_dma *d, struct ieee80211_sta *sta,
 			   struct sk_buff *skb, unsigned int fifo)
 {
@@ -1174,13 +1196,16 @@ static int __b67_ac_dma_tx(struct b67_ac_dma *d, struct ieee80211_sta *sta,
 	q->head = (slot + 1) % B67_AC_DESCS;
 	if (unlikely(READ_ONCE(d->log.recs)))
 		b67_ac_log_tx(d, fifo, slot);
-	b67_ac_tx_kick(d, fifo);
+	__set_bit(fifo, &d->unrung);
 	return 0;
 }
 
-/* A frame, of the @group FIFO or of its access category's, to @sta or not */
+/*
+ * A frame, of the @group FIFO or of its access category's, to @sta or not.
+ * With @more the caller has b67_ac_dma_kick() after its last one.
+ */
 int b67_ac_dma_tx(struct b67_ac_dma *d, struct ieee80211_sta *sta,
-		  struct sk_buff *skb, bool group)
+		  struct sk_buff *skb, bool group, bool more)
 {
 	unsigned int fifo = group ? B67_AC_TX_GROUP : b67_ac_fifo(skb);
 	int err;
@@ -1195,6 +1220,8 @@ int b67_ac_dma_tx(struct b67_ac_dma *d, struct ieee80211_sta *sta,
 
 	spin_lock_bh(&d->lock);
 	err = __b67_ac_dma_tx(d, sta, skb, fifo);
+	if (!more)
+		__b67_ac_dma_kick(d);
 	spin_unlock_bh(&d->lock);
 	return err;
 }
@@ -1371,6 +1398,7 @@ static void b67_ac_tx_ampdu_retry(struct b67_ac_dma *d,
 		if (!__b67_ac_dma_tx(d, sta, skb, fifo))
 			__skb_unlink(skb, done);
 	}
+	__b67_ac_dma_kick(d);
 	spin_unlock_bh(&d->lock);
 }
 
@@ -1441,6 +1469,7 @@ void b67_ac_dma_awake(struct b67_ac_dma *d, struct ieee80211_sta *sta)
 		    __b67_ac_dma_tx(d, sta, skb, fifo))
 			__skb_queue_tail(&drop, skb);
 	}
+	__b67_ac_dma_kick(d);
 	spin_unlock_bh(&d->lock);
 	ieee80211_purge_tx_queue(d->wl->hw, &drop);
 }
