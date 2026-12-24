@@ -1339,6 +1339,8 @@ static void b67_ac_tx_ampdu_rates(struct b67_wl *wl, struct ieee80211_sta *sta,
 				  struct sk_buff *skb, const u32 *w)
 {
 	const struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+	/* b67_ac_txh_rates() has cut those that are not in the TX header */
+	const bool one_rate = info->control.rates[1].idx < 0;
 	struct ieee80211_tx_info rc = {};
 	unsigned int i;
 
@@ -1352,7 +1354,9 @@ static void b67_ac_tx_ampdu_rates(struct b67_wl *wl, struct ieee80211_sta *sta,
 		rc.status.rates[0].count = 1;
 		rc.status.rates[1].idx = -1;
 		rc.status.ampdu_len = b67_ac_txs_tries(w, i);
-		rc.status.ampdu_ack_len = b67_ac_txs_acked(w, i);
+		/* With one rate the second count is of those acknowledged */
+		rc.status.ampdu_ack_len = one_rate ? b67_ac_txs_tries(w, 1) :
+						     b67_ac_txs_acked(w, i);
 		ieee80211_tx_rate_update(wl->hw, sta, &rc);
 	}
 }
