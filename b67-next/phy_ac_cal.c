@@ -1834,8 +1834,10 @@ static int b67_phy_ac_rxiq_measure(struct b67_wl *wl, u8 bw, u16 *comp,
 
 		b67_rx_iq_comp_mismatch(b67_div_near(angle[core], n),
 					b67_div_near(mag[core], n), &a, &b);
-		comp[2 * core] = a & B67_PHY_AC_IQ_COMP_MASK;
-		comp[2 * core + 1] = b & B67_PHY_AC_IQ_COMP_MASK;
+		/* Cut to 10 bits, a larger one would change its sign */
+		comp[2 * core] = clamp(a, -512, 511) & B67_PHY_AC_IQ_COMP_MASK;
+		comp[2 * core + 1] = clamp(b, -512, 511) &
+				     B67_PHY_AC_IQ_COMP_MASK;
 		row[core] = clamp_t(s64, b67_div_near(xy[core], 1 << 19),
 				    -B67_PHY_AC_RXFIR_ROWS,
 				    B67_PHY_AC_RXFIR_ROWS);

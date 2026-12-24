@@ -88,6 +88,12 @@ s32 b67_div_near(s64 num, s64 den)
 	return (s32)div64_s64(num + (num > 0 ? den >> 1 : -(den >> 1)), den);
 }
 
+/* A value of @nb bits brought to 30 bits */
+static s64 b67_to_30_bits(s64 v, unsigned int nb)
+{
+	return nb <= 30 ? v << (30 - nb) : v >> (nb - 30);
+}
+
 /*
  * One tone's IQ mismatch in the stock driver's form: the angle in degrees
  * Q16 and the gain ratio 2^10 * sqrt(qq / ii), both from the three
@@ -104,10 +110,10 @@ s32 b67_div_near(s64 num, s64 den)
  */
 void b67_iq_mismatch(s32 iq, u32 ii, u32 qq, s32 *angle_out, u32 *mag_out)
 {
-	unsigned int nb_iq = fls(iq < 0 ? -iq : iq), nb_max = fls(ii | qq);
+	unsigned int nb_iq = fls(abs((s64)iq)), nb_max = fls(ii | qq);
 	unsigned int nb;
-	s64 num, den, prod;
-	s32 sin_q16, half, cos_q16, d;
+	s64 num, den, prod, d;
+	s32 sin_q16, half, cos_q16;
 
 	if (nb_max < 31)
 		prod = (s64)b67_sqrt_near((u64)qq << (30 - nb_max)) *
@@ -115,7 +121,7 @@ void b67_iq_mismatch(s32 iq, u32 ii, u32 qq, s32 *angle_out, u32 *mag_out)
 	else
 		prod = (s64)b67_sqrt_near(qq >> (nb_max - 30)) *
 		       b67_sqrt_near(ii >> (nb_max - 30));
-	num = (s64)-iq << (30 - nb_iq);
+	num = b67_to_30_bits(-(s64)iq, nb_iq);
 	if (nb_iq + 16 < nb_max)
 		den = prod << (nb_max - nb_iq - 16);
 	else
@@ -125,10 +131,10 @@ void b67_iq_mismatch(s32 iq, u32 ii, u32 qq, s32 *angle_out, u32 *mag_out)
 	cos_q16 = b67_sqrt_near((1 << 30) - (s64)half * half) << 1;
 	*angle_out = b67_cordic_vector(sin_q16, cos_q16);
 
-	d = (s32)(qq - ii);
-	nb = fls(d < 0 ? -d : d);
+	d = (s64)qq - ii;
+	nb = fls(abs(d));
 	nb += nb & 1;
-	num = (s64)d << (30 - nb);
+	num = b67_to_30_bits(d, nb);
 	den = nb >= 11 ? ii >> (nb - 10) : (u64)ii << (10 - nb);
 	*mag_out = den ? b67_sqrt_near(b67_div_near(num, den) +
 					      (1 << 20))
