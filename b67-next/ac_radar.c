@@ -108,8 +108,9 @@ void b67_ac_radar_wiphy(struct wiphy *wiphy)
  *
  * Its width is word 2 bits 7:0 and, below them, word 1 bits 15:12, in 50 ns
  * units at both widths (the BCM4360's unit follows the channel's width).
- * Word 3 bit 5 is set on a tone from 1 us up, and clear on noise. Both were
- * measured with pulses that one radio of an AP-344 sent to the other on
+ * Word 4 bits 8:0, signed, are its offset from the channel's centre in 0.5 MHz
+ * units. Word 3 bit 5 is set on a tone from 1 us up, and clear on noise. All
+ * were measured with pulses that one radio of an AP-344 sent to the other on
  * channel 36.
  */
 static void b67_ac_radar_pulse(const u16 *w, struct b43_radar_pulse *p)
@@ -118,6 +119,7 @@ static void b67_ac_radar_pulse(const u16 *w, struct b43_radar_pulse *p)
 
 	p->ts = t << 2;
 	p->width = ((w[2] & 0x00ff) << 4 | w[1] >> 12) / 4;
+	p->offset = sign_extend32(w[4], 8);
 	p->coherent = w[3] & 0x0020;
 }
 

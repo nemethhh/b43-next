@@ -202,7 +202,7 @@ bool b43_radar_pulse_add(struct b43_radar *r, unsigned int fifo,
 
 bool b43_radar_entry(struct b43_radar *r, unsigned int fifo, const u16 w[4])
 {
-	struct b43_radar_pulse p;
+	struct b43_radar_pulse p = { 0 };
 
 	/*
 	 * Modulo 2^32 the shifted times keep their differences, which is all
@@ -271,13 +271,34 @@ static bool b43_radar_fits(const struct b43_radar *r,
 	       d <= 6 + p->width / 8;
 }
 
-/* The pulses on the train of interval pri that ends in the newest. */
-static unsigned int b43_radar_train(const struct b43_radar *r,
-				    const struct b43_radar_type *t, u32 pri)
+/*
+ * Whether two pulses are as like as those of one radar: within 0.4 us and
+ * 4 MHz. On the BCM4366c0 95% of the pulses of a 0.5-1.5 us tone are within
+ * 0.25 us and 5.2 MHz of their median, 90% within 0.1 us and 2 MHz.
+ */
+#define B43_RADAR_ALIKE_WIDTH	2
+#define B43_RADAR_ALIKE_OFFSET	8
+
+static bool b43_radar_alike(const struct b43_radar_pulse *p,
+			    const struct b43_radar_pulse *q)
 {
+	return abs_diff(q->width, p->width) <= B43_RADAR_ALIKE_WIDTH &&
+	       abs_diff(q->offset, p->offset) <= B43_RADAR_ALIKE_OFFSET;
+}
+
+/*
+ * Whether the pulses at interval pri up to the newest are a train of type t.
+ * Three pulses of a busy network are at even distances now and then: where
+ * a chip's own share makes 3 enough, they must be alike, or 4 are needed.
+ */
+static bool b43_radar_train(const struct b43_radar *r,
+			    const struct b43_radar_type *t, u32 pri)
+{
+	unsigned int need = b43_radar_need(r, t);
+	bool any = !r->need_pct || need > 3;
 	const struct b43_radar_pulse *p = b43_radar_hist(r, 0);
 	u32 span = B43_RADAR_US((u32)t->burst_ms * 1000) + B43_RADAR_TOL;
-	unsigned int i, count = 1;
+	unsigned int i, count = 1, alike = 1;
 	u32 last = 0;
 
 	for (i = 1; i < r->n; i++) {
@@ -296,10 +317,13 @@ static unsigned int b43_radar_train(const struct b43_radar *r,
 		if (!b43_radar_fits(r, t, p, q))
 			continue;
 		last = k;
-		if (++count >= b43_radar_need(r, t))
-			break;
+		count++;
+		if (any || b43_radar_alike(p, q))
+			alike++;
+		if (alike >= need || count > need)
+			return true;
 	}
-	return count;
+	return false;
 }
 
 /* Whether the newest pulse ends a train of type t. */
@@ -321,8 +345,7 @@ static bool b43_radar_type_seen(const struct b43_radar *r,
 			break;
 		if (pri < lo || !b43_radar_fits(r, t, p, q))
 			continue;
-		if (b43_radar_train(r, t, pri) >=
-		    b43_radar_need(r, t))
+		if (b43_radar_train(r, t, pri))
 			return true;
 	}
 	return false;
@@ -483,8 +506,10 @@ const struct b43_radar_type *b43_radar_match(struct b43_radar *r)
 				w = (part_ts - cur.ts) / B43_RADAR_WIDTH_TICKS +
 				    part_w;
 				w = min_t(u32, w, 0xffff);
-				if (w > cur.width)
+				if (w > cur.width) {
 					cur.width = w;
+					cur.offset = p->offset;
+				}
 				cur.coherent |= p->coherent;
 				continue;
 			}

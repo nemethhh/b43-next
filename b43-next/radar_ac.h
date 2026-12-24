@@ -37,12 +37,14 @@
 #define B43_RADAR_FIFO_PULSES	(B43_RADAR_FIFO_WORDS / 4)
 
 /*
- * One pulse: its start in 12.5 ns units, its width in 0.2 us units, and
- * whether w2 15:8 reads as a radar pulse's.
+ * One pulse: its start in 12.5 ns units, its width in 0.2 us units, its
+ * offset from the channel's centre in 0.5 MHz units (0 where a chip's entry
+ * does not have it), and whether w2 15:8 reads as a radar pulse's.
  */
 struct b43_radar_pulse {
 	u32 ts;
 	u16 width;
+	s16 offset;
 	bool coherent;
 };
 
@@ -80,7 +82,8 @@ struct b43_radar {
 	 * For a chip with other widths or more lost pulses than the BCM4360,
 	 * 0 for its values: the shortest width in 0.2 us units, and the share
 	 * of a type's pulse count that reports it, in %. Only for the types
-	 * tested with them, see b43_radar_chip_type().
+	 * tested with them, see b43_radar_chip_type(). With the share, a train
+	 * of 3 pulses must also be of like pulses, see b43_radar_alike().
 	 */
 	unsigned int min_width;
 	unsigned int need_pct;
