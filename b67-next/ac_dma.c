@@ -344,6 +344,15 @@ static void b67_ac_rx_post(struct b67_ac_dma *d, unsigned int fifo,
 		    map);
 }
 
+/*
+ * The frame's length, which the chip writes: 0 tells a buffer that it did not
+ * touch, as b43_poison_rx_buffer(). Else an old frame could be taken from it.
+ */
+static void b67_ac_rx_poison(struct sk_buff *skb)
+{
+	put_unaligned_le16(0, skb->data);
+}
+
 static int b67_ac_rx_refill(struct b67_ac_dma *d, unsigned int fifo,
 			    unsigned int i)
 {
@@ -352,6 +361,7 @@ static int b67_ac_rx_refill(struct b67_ac_dma *d, unsigned int fifo,
 
 	if (!skb)
 		return -ENOMEM;
+	b67_ac_rx_poison(skb);
 	map = dma_map_single(d->dev, skb->data, B67_AC_RX_BUF, DMA_FROM_DEVICE);
 	if (dma_mapping_error(d->dev, map)) {
 		dev_kfree_skb_any(skb);
@@ -1857,7 +1867,10 @@ static void b67_ac_rx_take(struct b67_ac_dma *d, struct b67_ac_rxq *q,
 	const u8 *h = skb->data;
 	unsigned int len = get_unaligned_le16(h);
 
-	if (B67_AC_RXHDR_LEN + len > B67_AC_RX_BUF) {
+	if (!len)
+		dev_warn_once(&d->wl->core->dev,
+			      "RX buffer that the chip did not touch: dropped\n");
+	if (!len || B67_AC_RXHDR_LEN + len > B67_AC_RX_BUF) {
 		dev_kfree_skb_any(skb);
 		return;
 	}
@@ -1975,6 +1988,13 @@ void b67_ac_dma_rx(struct b67_ac_dma *d)
 			q->skb[i] = NULL;
 			q->next = (i + 1) % B67_AC_DESCS;
 			if (b67_ac_rx_refill(d, f, j)) {
+				dma_sync_single_for_cpu(d->dev, q->map[i],
+							B67_AC_RXHDR_LEN,
+							DMA_FROM_DEVICE);
+				b67_ac_rx_poison(skb);
+				dma_sync_single_for_device(d->dev, q->map[i],
+							   B67_AC_RXHDR_LEN,
+							   DMA_FROM_DEVICE);
 				b67_ac_rx_post(d, f, j, skb, q->map[i]);
 				continue;
 			}
