@@ -63,6 +63,7 @@ struct b67_ac_radar {
 	u32 records[B67_AC_RADAR_FIFOS];
 	u32 full[B67_AC_RADAR_FIFOS];
 	u32 odd[B67_AC_RADAR_FIFOS];	/* Counts not of whole records */
+	u32 missed[B67_AC_RADAR_FIFOS];	/* The matcher's buffer was full */
 	u32 suspend_errs;
 	u32 detected;
 	u16 p250;
@@ -212,8 +213,18 @@ static void b67_ac_radar_add(struct b67_ac_radar *r)
 		for (i = 0; i + B67_AC_RADAR_REC_WORDS <= r->n[f];
 		     i += B67_AC_RADAR_REC_WORDS) {
 			b67_ac_radar_pulse(&r->buf[f][i], &p);
-			b43_radar_pulse_add(&r->match, f, &p);
+			if (!b43_radar_pulse_add(&r->match, f, &p))
+				r->missed[f]++;
 		}
+}
+
+/* Whether the matcher's buffer may not take all of one more read */
+static bool b67_ac_radar_crowded(const struct b67_ac_radar *r)
+{
+	const unsigned int left = B43_RADAR_FIFO_PULSES -
+				  B67_AC_RADAR_FULL_WORDS / B67_AC_RADAR_REC_WORDS;
+
+	return r->match.nfifo[0] > left || r->match.nfifo[1] > left;
 }
 
 /* Whether the matcher finds a radar in what was added since its last call */
@@ -230,7 +241,9 @@ static bool b67_ac_radar_match(struct b67_ac_radar *r)
 
 /*
  * Under the wiphy's lock. The matcher is called every B43_RADAR_POLL_MS, not
- * after each read: a call without a pulse empties its history. A radar is
+ * after each read: a call without a pulse empties its history. It is called
+ * earlier when its buffer gets full, and the next B43_RADAR_POLL_MS count from
+ * there. FCC 5 counts its 12 s in calls: an early one does not count. A radar is
  * reported only while mac80211 asks for detection: with the emulated channel
  * contexts, radar_enabled changes without a config call (as b43's
  * b43_phy_ac_radar_work() says), so it is read here.
@@ -254,8 +267,10 @@ static void b67_ac_radar_work(struct wiphy *wiphy, struct wiphy_work *work)
 		b67_ac_radar_read(r);
 		b67_ac_radar_add(r);
 	}
-	if (due) {
+	if (due || b67_ac_radar_crowded(r)) {
 		r->match_at = jiffies + msecs_to_jiffies(B43_RADAR_POLL_MS);
+		if (!due)
+			r->match.poll--;
 		if (b67_ac_radar_match(r) && wl->hw->conf.radar_enabled) {
 			r->detected++;
 			ieee80211_radar_detected(wl->hw, NULL);
@@ -331,8 +346,9 @@ static ssize_t b67_ac_radar_text(struct wiphy *wiphy, struct file *file,
 			r->p250, r->last_count[0], r->last_count[1]);
 	for (f = 0; f < B67_AC_RADAR_FIFOS; f++) {
 		at += scnprintf(buf + at, size - at,
-				"FIFO %u: %u records, full %u, not of whole records %u\n",
-				f, r->records[f], r->full[f], r->odd[f]);
+				"FIFO %u: %u records, full %u, not of whole records %u, not matched %u\n",
+				f, r->records[f], r->full[f], r->odd[f],
+				r->missed[f]);
 		for (i = 0; i < r->n_last[f]; i++)
 			at += scnprintf(buf + at, size - at, "%04x%c",
 					r->last[f][i],
