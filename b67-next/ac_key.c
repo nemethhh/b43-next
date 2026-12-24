@@ -28,7 +28,7 @@
  */
 #define B67_AC_KEY_ENTRY(slot)	(8 + 2 * (slot))
 #define B67_AC_KEY_SLOT(entry)	(((entry) - 8) / 2)
-#define B67_AC_KEY_SLOTS	B67_AC_KEY_SLOT(B67_RX_KEYS)
+#define B67_AC_KEY_SLOTS	B67_AC_KEY_SLOT(B67_AC_KEYS)
 
 static void b67_ac_key_word(struct b67_wl *wl,
 			    const struct ieee80211_key_conf *key, u16 word)

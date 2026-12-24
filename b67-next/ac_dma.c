@@ -28,6 +28,7 @@
 
 #include "ac.h"
 #include "ac_dma.h"
+#include "ac_key.h"
 #include "b67.h"
 #include "dma.h"
 #include "lmac.h"
@@ -1709,6 +1710,8 @@ static void b67_ac_rx_frame(struct b67_ac_dma *d, struct b67_ac_rxq *q,
 	const struct ieee80211_hdr *hdr;
 	const u8 *plcp;
 
+	BUILD_BUG_ON(FIELD_MAX(B67_AC_RXS1_KEY) + 1 != B67_AC_KEYS ||
+		     B67_AC_KEYS > B67_RX_KEYS);
 	if (len < pad + B67_AC_PLCP_LEN + 10 + FCS_LEN ||
 	    !get_unaligned_le16(h + B67_AC_RXH_CHAN)) {
 		dev_kfree_skb_any(skb);

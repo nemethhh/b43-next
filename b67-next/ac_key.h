@@ -2,6 +2,9 @@
 #ifndef B67_AC_KEY_H_
 #define B67_AC_KEY_H_
 
+/* The entries that the RX status can name (B67_AC_RXS1_KEY) */
+#define B67_AC_KEYS	64
+
 struct b67_wl;
 struct ieee80211_key_conf;
 struct ieee80211_sta;
