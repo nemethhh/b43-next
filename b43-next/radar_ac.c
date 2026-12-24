@@ -115,6 +115,8 @@ struct b43_radar_type {
 	u16 burst_ms;
 	/* Pulses on one train to report the type. */
 	u8 need;
+	/* Intervals that a burst takes in turn, at most. */
+	u8 num_pri;
 };
 
 /*
@@ -127,11 +129,11 @@ struct b43_radar_type {
 #define B43_RADAR_WHI(t)	((t) / 2 + 6)
 
 #define B43_RADAR_TYPE(_region, _name, _wlo, _whi, _pmin, _pmax, _burst, \
-		       _need) {						 \
+		       _need, _num_pri) {				 \
 	.name = _name, .region = B43_RADAR_##_region,			 \
 	.wmin = B43_RADAR_WLO(_wlo), .wmax = B43_RADAR_WHI(_whi),	 \
 	.pri_min = _pmin, .pri_max = _pmax,				 \
-	.burst_ms = _burst, .need = _need,				 \
+	.burst_ms = _burst, .need = _need, .num_pri = _num_pri,		 \
 }
 
 /*
@@ -162,17 +164,17 @@ struct b43_radar_type {
  * pulses of one PRF; their longest bursts last 94 and 96 ms.
  */
 static const struct b43_radar_type b43_radar_types[] = {
-	B43_RADAR_TYPE(FCC,  "FCC 1",   10,  10,  518, 3066,  56,  9),
-	B43_RADAR_TYPE(FCC,  "FCC 2",   10,  50,  150,  230,   7, 12),
-	B43_RADAR_TYPE(FCC,  "FCC 3",   60, 100,  200,  500,   9,  8),
-	B43_RADAR_TYPE(FCC,  "FCC 4",  110, 200,  200,  500,   8,  6),
-	B43_RADAR_TYPE(FCC,  "FCC 6",   10,  10,  325,  341,   4,  6),
-	B43_RADAR_TYPE(ETSI, "ETSI 1",   5,  50, 1000, 5000,  50,  5),
-	B43_RADAR_TYPE(ETSI, "ETSI 2",   5, 150,  625, 5000,  75,  8),
-	B43_RADAR_TYPE(ETSI, "ETSI 3",   5, 150,  250,  435,  11, 13),
-	B43_RADAR_TYPE(ETSI, "ETSI 4", 200, 300,  250,  500,  10, 10),
-	B43_RADAR_TYPE(ETSI, "ETSI 5",   5,  20, 5000, 9500,  95,  5),
-	B43_RADAR_TYPE(ETSI, "ETSI 6",   5,  20, 1600, 6500,  97,  7),
+	B43_RADAR_TYPE(FCC,  "FCC 1",   10,  10,  518, 3066,  56,  9, 1),
+	B43_RADAR_TYPE(FCC,  "FCC 2",   10,  50,  150,  230,   7, 12, 1),
+	B43_RADAR_TYPE(FCC,  "FCC 3",   60, 100,  200,  500,   9,  8, 1),
+	B43_RADAR_TYPE(FCC,  "FCC 4",  110, 200,  200,  500,   8,  6, 1),
+	B43_RADAR_TYPE(FCC,  "FCC 6",   10,  10,  325,  341,   4,  6, 1),
+	B43_RADAR_TYPE(ETSI, "ETSI 1",   5,  50, 1000, 5000,  50,  5, 1),
+	B43_RADAR_TYPE(ETSI, "ETSI 2",   5, 150,  625, 5000,  75,  8, 1),
+	B43_RADAR_TYPE(ETSI, "ETSI 3",   5, 150,  250,  435,  11, 13, 1),
+	B43_RADAR_TYPE(ETSI, "ETSI 4", 200, 300,  250,  500,  10, 10, 1),
+	B43_RADAR_TYPE(ETSI, "ETSI 5",   5,  20, 5000, 9500,  95,  5, 3),
+	B43_RADAR_TYPE(ETSI, "ETSI 6",   5,  20, 1600, 6500,  97,  7, 3),
 };
 
 const char *b43_radar_type_name(const struct b43_radar_type *t)
@@ -288,8 +290,13 @@ static bool b43_radar_alike(const struct b43_radar_pulse *p,
 
 /*
  * Whether the pulses at interval pri up to the newest are a train of type t.
- * Three pulses of a busy network are at even distances now and then: where
- * a chip's own share makes 3 enough, they must be alike, or 4 are needed.
+ * Pulses of a busy network are at even distances now and then. So where a
+ * chip has its own, lower share of the counts:
+ * - three pulses must be alike, or 4 are needed;
+ * - there are not more pulses of the type's width beside the train than on
+ *   it, times the intervals of the type: the check of ath's
+ *   pseq_handler_check_detection() (dfs_pri_detector.c);
+ * - at least half of the places of 3 or 4 pulses have one.
  */
 static bool b43_radar_train(const struct b43_radar *r,
 			    const struct b43_radar_type *t, u32 pri)
@@ -298,29 +305,36 @@ static bool b43_radar_train(const struct b43_radar *r,
 	bool any = !r->need_pct || need > 3;
 	const struct b43_radar_pulse *p = b43_radar_hist(r, 0);
 	u32 span = B43_RADAR_US((u32)t->burst_ms * 1000) + B43_RADAR_TOL;
-	unsigned int i, count = 1, alike = 1;
+	unsigned int i, count = 1, count_falses = 0, alike = 1;
 	u32 last = 0;
 
 	for (i = 1; i < r->n; i++) {
 		const struct b43_radar_pulse *q = b43_radar_hist(r, i);
 		u32 d = p->ts - q->ts;
-		u32 k, off;
+		u32 k;
 
 		if (d > span)
 			break;
 		k = (d + pri / 2) / pri;
-		if (!k || k == last)
+		if (!k || k == last ||
+		    abs_diff(d, k * pri) > B43_RADAR_TOL + k * B43_RADAR_TOL_STEP ||
+		    !b43_radar_fits(r, t, p, q)) {
+			if (q->width >= b43_radar_wmin(r, t) &&
+			    q->width <= t->wmax)
+				count_falses++;
 			continue;
-		off = abs_diff(d, k * pri);
-		if (off > B43_RADAR_TOL + k * B43_RADAR_TOL_STEP)
-			continue;
-		if (!b43_radar_fits(r, t, p, q))
-			continue;
+		}
 		last = k;
 		count++;
 		if (any || b43_radar_alike(p, q))
 			alike++;
-		if (alike >= need || count > need)
+		if (alike < need && count <= need)
+			continue;
+		if (!r->need_pct)
+			return true;
+		/* The train's places are 0 to k. */
+		if (count * t->num_pri >= count_falses &&
+		    (count > 4 || 2 * count > k))
 			return true;
 	}
 	return false;
