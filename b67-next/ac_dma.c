@@ -207,7 +207,7 @@ struct b67_ac_run {
 	u8 addr[ETH_ALEN];
 	u8 tid;
 	u16 seq;
-	struct ieee80211_tx_rate rate;
+	struct b67_ac_rate_block rate;	/* The first */
 };
 
 static_assert(sizeof(struct b67_ac_txh) == B67_AC_TXH_LEN);
@@ -885,25 +885,39 @@ static void b67_ac_txh_ampdu(struct b67_ac_txh *h,
 	h->ampdu_len = IEEE80211_HT_MAX_AMPDU_FACTOR + factor;
 }
 
-/* Another epoch where the MPDU cannot be in an A-MPDU with the one before it */
+/* Whether two MPDUs have the same first rate. The length in HT-SIG may differ */
+static bool b67_ac_rate_same(const struct b67_ac_rate_block *a,
+			     const struct b67_ac_rate_block *b)
+{
+	const bool vht = (le16_to_cpu(a->phy_ctl[0]) & B67_AC_TXP0_VHT) ==
+			 B67_AC_TXP0_VHT;
+
+	return !memcmp(a->phy_ctl, b->phy_ctl, sizeof(a->phy_ctl)) &&
+	       a->plcp[0] == b->plcp[0] && a->plcp[3] == b->plcp[3] &&
+	       (!vht || !memcmp(a->plcp, b->plcp, sizeof(a->plcp)));
+}
+
+/*
+ * Another epoch where the MPDU cannot be in an A-MPDU with the one before it.
+ * From its finished TX header: b67_ac_txh_rates() may change the first rate.
+ */
 static bool b67_ac_tx_epoch(struct b67_ac_run *run, struct sk_buff *skb,
 			    bool ampdu)
 {
-	const struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
-	const struct ieee80211_tx_rate *rate = &info->control.rates[0];
-	struct ieee80211_hdr *hdr = (void *)skb->data;
+	const struct b67_ac_txh *h = (void *)(skb->data + B67_AC_TOE_LEN);
+	struct ieee80211_hdr *hdr = (void *)(h + 1);
 	const u16 seq = IEEE80211_SEQ_TO_SN(le16_to_cpu(hdr->seq_ctrl));
 	const u8 tid = ampdu ? ieee80211_get_tid(hdr) : 0;
 
 	if (!ampdu || !run->ampdu || tid != run->tid ||
 	    seq != ieee80211_sn_inc(run->seq) ||
 	    !ether_addr_equal(hdr->addr1, run->addr) ||
-	    rate->idx != run->rate.idx || rate->flags != run->rate.flags)
+	    !b67_ac_rate_same(&h->rate[0], &run->rate))
 		run->epoch = !run->epoch;
 	run->ampdu = ampdu;
 	run->tid = tid;
 	run->seq = seq;
-	run->rate = *rate;
+	run->rate = h->rate[0];
 	ether_addr_copy(run->addr, hdr->addr1);
 	return run->epoch;
 }
@@ -1135,13 +1149,13 @@ static int __b67_ac_dma_tx(struct b67_ac_dma *d, struct ieee80211_sta *sta,
 		info->flags &= ~IEEE80211_TX_CTL_AMPDU;
 	if (IS_ENABLED(CONFIG_B43_NEXT_B67_160))
 		b67_ac_tx_rates_160(d->wl, sta, info);
-	epoch = b67_ac_tx_epoch(&q->run, skb, win);
 	b67_ac_txh_fill(d, sta, skb, slot << B67_AC_FID_SLOT_SHIFT | fifo, win);
 	map = dma_map_single(d->dev, skb->data, skb->len, DMA_TO_DEVICE);
 	if (dma_mapping_error(d->dev, map)) {
 		skb_pull(skb, B67_AC_TOE_LEN + B67_AC_TXH_LEN);
 		return -ENOMEM;
 	}
+	epoch = b67_ac_tx_epoch(&q->run, skb, win);
 	q->skb[slot] = skb;
 	q->map[slot] = map;
 	data = b67_ac_desc_bus(d, fifo, slot);
