@@ -1485,6 +1485,7 @@ static void b67_ac_tx_report(struct sk_buff *skb, const u32 *w)
 static void b67_ac_tx_done(struct b67_ac_dma *d, unsigned int fifo,
 			   unsigned int slot, unsigned int n, const u32 *w)
 {
+	struct ieee80211_tx_status status = {};
 	struct b67_ac_txq *q = &d->txq[fifo];
 	struct ieee80211_tx_info *info;
 	struct ieee80211_sta *sta;
@@ -1537,8 +1538,14 @@ static void b67_ac_tx_done(struct b67_ac_dma *d, unsigned int fifo,
 		b67_ac_tx_ampdu_report(&done, w);
 	else if (!skb_queue_empty(&done))
 		b67_ac_tx_report(skb, w);
-	while ((skb = __skb_dequeue(&done)))
-		ieee80211_tx_status_ni(d->wl->hw, skb);
+	status.sta = sta;
+	local_bh_disable();
+	while ((skb = __skb_dequeue(&done))) {
+		status.info = IEEE80211_SKB_CB(skb);
+		status.skb = skb;
+		ieee80211_tx_status_ext(d->wl->hw, &status);
+	}
+	local_bh_enable();
 	rcu_read_unlock();
 	/* Its frames may all be back now: ac.c's object select 7 */
 	if (asleep)
