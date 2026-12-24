@@ -65,7 +65,7 @@
 
 #define B67_AC_RX_FIFOS		0x5	/* 0 and 2 */
 #define B67_AC_RX_BUF		4096
-#define B67_AC_RX_POSTED	128
+#define B67_AC_RX_POSTED	(B67_AC_DESCS - 1)
 #define B67_AC_RXHDR_LEN	48
 #define B67_AC_RX_PAD		2
 #define B67_AC_PLCP_LEN		6
