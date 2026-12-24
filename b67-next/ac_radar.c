@@ -7,8 +7,9 @@
  * (phy_ac.c, b67_phy_ac_radar_5g()). While an AP is on such a chanspec, its
  * two FIFOs are read every B43_RADAR_POLL_MS, as the firmware 10.10 reads
  * them in the askey-rtv1907 traces (efw-sweep 09-11 and 16, efw-sweep-dfs20
- * 00-02), and their records go to b43-next's matcher (radar_ac.c), which
- * reports a radar to mac80211 while it asks for detection. The firmware's
+ * 00-02), and earlier when one is half full. Their records go to b43-next's
+ * matcher (radar_ac.c), and b67 reports a radar to mac80211 while it asks for
+ * detection. The firmware's
  * poll comes every 149.6-149.9 ms there: 870 polls in 263 of its reads of
  * the TSF, which it makes each second (efw-sweep 10).
  *
@@ -39,10 +40,17 @@
 /* Every count of the traces is of whole records, 504 words at most */
 #define B67_AC_RADAR_REC_WORDS		6
 #define B67_AC_RADAR_FULL_WORDS		504
+/*
+ * A full FIFO records nothing more. Beside a busy network on the channel it
+ * took 15 ms at the least to fill, half of the times under 106 ms. So this
+ * often the counts are looked at, and a FIFO that is half full is read.
+ */
+#define B67_AC_RADAR_CHECK_MS		10
 
 struct b67_ac_radar {
 	struct b67_wl *wl;
 	struct wiphy_delayed_work poll;
+	unsigned long match_at;	/* The next call of the matcher, in jiffies */
 	bool on;
 	u16 chanspec;		/* The matcher's, reset at a change */
 	enum b43_radar_region region;	/* Of b67_ac_radar_region() */
@@ -130,7 +138,26 @@ static unsigned int b67_ac_radar_words(struct b67_ac_radar *r, unsigned int f,
 }
 
 /*
- * One poll, in the firmware's order (efw-sweep 10, seq 0x20af65 on): 0x8000
+ * Whether a FIFO is half full. Without a MAC suspend, which costs airtime,
+ * and without the firmware's writes before a read: the counts are the same.
+ */
+static bool b67_ac_radar_filling(struct b67_ac_radar *r)
+{
+	unsigned int f, n;
+
+	for (f = 0; f < B67_AC_RADAR_FIFOS; f++) {
+		n = b67_phy_read(r->wl, B67_AC_RADAR_COUNT(f)) &
+		    B67_AC_RADAR_COUNT_WORDS;
+		/* More than a FIFO holds: the chip does not answer */
+		if (n >= B67_AC_RADAR_FULL_WORDS / 2 &&
+		    n <= B67_AC_RADAR_FULL_WORDS)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * One read, in the firmware's order (efw-sweep 10, seq 0x20af65 on): 0x8000
  * to each RF core's 0x07d0 (what it does is not known), 0x0250, then with
  * the MAC suspended both counts, and as many reads of each FIFO's data port
  * as bits 8:0 of its count say, FIFO 0 first
@@ -173,10 +200,9 @@ static void b67_ac_radar_read(struct b67_ac_radar *r)
 	}
 }
 
-/* The records of the poll to the matcher; whether it matched a radar */
-static bool b67_ac_radar_match(struct b67_ac_radar *r)
+/* The records of a read to the matcher's buffer */
+static void b67_ac_radar_add(struct b67_ac_radar *r)
 {
-	const struct b43_radar_type *t;
 	struct b43_radar_pulse p;
 	unsigned int f, i;
 
@@ -186,6 +212,13 @@ static bool b67_ac_radar_match(struct b67_ac_radar *r)
 			b67_ac_radar_pulse(&r->buf[f][i], &p);
 			b43_radar_pulse_add(&r->match, f, &p);
 		}
+}
+
+/* Whether the matcher finds a radar in what was added since its last call */
+static bool b67_ac_radar_match(struct b67_ac_radar *r)
+{
+	const struct b43_radar_type *t;
+
 	t = b43_radar_match(&r->match);
 	if (t)
 		dev_info(&r->wl->core->dev, "radar: %s pulses\n",
@@ -194,16 +227,18 @@ static bool b67_ac_radar_match(struct b67_ac_radar *r)
 }
 
 /*
- * Under the wiphy's lock. A radar is reported only while mac80211 asks for
- * detection: with the emulated channel contexts, radar_enabled changes
- * without a config call (as b43's b43_phy_ac_radar_work() says), so it is
- * read here.
+ * Under the wiphy's lock. The matcher is called every B43_RADAR_POLL_MS, not
+ * after each read: a call without a pulse empties its history. A radar is
+ * reported only while mac80211 asks for detection: with the emulated channel
+ * contexts, radar_enabled changes without a config call (as b43's
+ * b43_phy_ac_radar_work() says), so it is read here.
  */
 static void b67_ac_radar_work(struct wiphy *wiphy, struct wiphy_work *work)
 {
 	struct b67_ac_radar *r = container_of(work, struct b67_ac_radar,
 					      poll.work);
 	struct b67_wl *wl = r->wl;
+	bool due = time_after_eq(jiffies, r->match_at);
 
 	if (!r->on)
 		return;
@@ -212,13 +247,19 @@ static void b67_ac_radar_work(struct wiphy *wiphy, struct wiphy_work *work)
 		r->chanspec = wl->ac.chanspec;
 	}
 	r->match.region = READ_ONCE(r->region);
-	b67_ac_radar_read(r);
-	if (b67_ac_radar_match(r) && wl->hw->conf.radar_enabled) {
-		r->detected++;
-		ieee80211_radar_detected(wl->hw, NULL);
+	if (due || b67_ac_radar_filling(r)) {
+		b67_ac_radar_read(r);
+		b67_ac_radar_add(r);
+	}
+	if (due) {
+		r->match_at = jiffies + msecs_to_jiffies(B43_RADAR_POLL_MS);
+		if (b67_ac_radar_match(r) && wl->hw->conf.radar_enabled) {
+			r->detected++;
+			ieee80211_radar_detected(wl->hw, NULL);
+		}
 	}
 	wiphy_delayed_work_queue(wiphy, &r->poll,
-				 msecs_to_jiffies(B43_RADAR_POLL_MS));
+				 msecs_to_jiffies(B67_AC_RADAR_CHECK_MS));
 }
 
 /*
@@ -230,9 +271,10 @@ void b67_ac_radar_poll_on(struct b67_ac_radar *r, bool on)
 	if (!r || r->on == on)
 		return;
 	r->on = on;
+	r->match_at = jiffies + msecs_to_jiffies(B43_RADAR_POLL_MS);
 	if (on)
 		wiphy_delayed_work_queue(r->wl->hw->wiphy, &r->poll,
-					 msecs_to_jiffies(B43_RADAR_POLL_MS));
+					 msecs_to_jiffies(B67_AC_RADAR_CHECK_MS));
 	else
 		wiphy_delayed_work_cancel(r->wl->hw->wiphy, &r->poll);
 }
