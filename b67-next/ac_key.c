@@ -43,9 +43,11 @@ static void b67_ac_key_word(struct b67_wl *wl,
 }
 
 /*
- * A key that it refuses is for mac80211. A new key gets another slot than the
- * last one: the core would encrypt the frames still in the rings with the new
- * key and their old packet numbers.
+ * 1 leaves the key to mac80211: an access point's group keys, TKIP group keys
+ * and those for management frames. A pairwise key that the chip does not take
+ * is an error, and the station's join fails.
+ * A new key gets another slot than the last one: the core would encrypt the
+ * frames still in the rings with the new key and their old packet numbers.
  */
 int b67_ac_key_set(struct b67_wl *wl, const struct ieee80211_vif *vif,
 		   const struct ieee80211_sta *sta,
@@ -54,8 +56,10 @@ int b67_ac_key_set(struct b67_wl *wl, const struct ieee80211_vif *vif,
 	bool pairwise = key->flags & IEEE80211_KEY_FLAG_PAIRWISE;
 	unsigned int i, slot, entry;
 
-	if (key->cipher != WLAN_CIPHER_SUITE_CCMP ||
-	    (!pairwise && vif->type == NL80211_IFTYPE_AP))
+	if (!pairwise && (key->cipher != WLAN_CIPHER_SUITE_CCMP ||
+			  vif->type == NL80211_IFTYPE_AP))
+		return 1;
+	if (key->cipher != WLAN_CIPHER_SUITE_CCMP)
 		return -EOPNOTSUPP;
 	for (i = 1; i <= B67_AC_KEY_SLOTS; i++) {
 		slot = (wl->rx_key_last + i) % B67_AC_KEY_SLOTS;
@@ -63,7 +67,7 @@ int b67_ac_key_set(struct b67_wl *wl, const struct ieee80211_vif *vif,
 			break;
 	}
 	if (i > B67_AC_KEY_SLOTS)
-		return -EOPNOTSUPP;
+		return -ENOSPC;
 	wl->rx_key_last = slot;
 	entry = B67_AC_KEY_ENTRY(slot);
 

@@ -1453,8 +1453,7 @@ static int b67_ac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	int err;
 
 	if (cmd == SET_KEY) {
-		err = wl->ac_dev->up ? b67_ac_key_set(wl, vif, sta, key) :
-				       -EOPNOTSUPP;
+		err = wl->ac_dev->up ? b67_ac_key_set(wl, vif, sta, key) : 1;
 		if (!err && ptk)
 			WRITE_ONCE(s->ptk, key);
 		if (ptk)
@@ -1524,6 +1523,21 @@ static void b67_ac_op_configure_filter(struct ieee80211_hw *hw,
 	if (m->up)
 		b67_ac_filter_write(wl);
 }
+
+/*
+ * No pairwise cipher that mac80211 would have to do: a station whose key the
+ * chip does not have has an upload that stands still for seconds, and can stop
+ * receive FIFO 2. TKIP is for the group key of a mixed WPA and WPA2 network,
+ * b67_ac_key_set() refuses it as a pairwise key.
+ */
+static const u32 b67_ac_ciphers[] = {
+	WLAN_CIPHER_SUITE_TKIP,
+	WLAN_CIPHER_SUITE_CCMP,
+	WLAN_CIPHER_SUITE_AES_CMAC,
+	WLAN_CIPHER_SUITE_BIP_CMAC_256,
+	WLAN_CIPHER_SUITE_BIP_GMAC_128,
+	WLAN_CIPHER_SUITE_BIP_GMAC_256,
+};
 
 static const struct ieee80211_ops b67_ac_ops = {
 	.add_chanctx		= ieee80211_emulate_add_chanctx,
@@ -1945,14 +1959,20 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 
 	hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |
 				     BIT(NL80211_IFTYPE_AP) |
+				     BIT(NL80211_IFTYPE_AP_VLAN) |
 				     BIT(NL80211_IFTYPE_MONITOR);
+	hw->wiphy->software_iftypes |= BIT(NL80211_IFTYPE_AP_VLAN);
 	hw->wiphy->flags |= WIPHY_FLAG_HAS_CHANNEL_SWITCH;
+	hw->wiphy->cipher_suites = b67_ac_ciphers;
+	hw->wiphy->n_cipher_suites = ARRAY_SIZE(b67_ac_ciphers);
 	hw->queues = B67_AC_TX_FIFOS;
 	hw->max_rates = B67_AC_TX_RATES_MAX;
 	hw->max_rate_tries = 7;
 	ieee80211_hw_set(hw, RX_INCLUDES_FCS);
 	ieee80211_hw_set(hw, SIGNAL_DBM);
 	ieee80211_hw_set(hw, MFP_CAPABLE);
+	/* No fallback to software, so AP_VLAN is ours to offer, as ath10k */
+	ieee80211_hw_set(hw, SW_CRYPTO_CONTROL);
 	ieee80211_hw_set(hw, AMPDU_AGGREGATION);
 	ieee80211_hw_set(hw, SUPPORTS_AMSDU_IN_AMPDU);
 	ieee80211_hw_set(hw, SUPPORT_FAST_XMIT);
