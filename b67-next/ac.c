@@ -1318,6 +1318,11 @@ static void b67_ac_sta_authorized(struct b67_wl *wl, bool on)
 		b67_ac_calibrate(wl);
 }
 
+static void b67_ac_sta_count(void *data, struct ieee80211_sta *sta)
+{
+	(*(unsigned int *)data)++;
+}
+
 static int b67_ac_op_sta_state(struct ieee80211_hw *hw,
 			       struct ieee80211_vif *vif,
 			       struct ieee80211_sta *sta,
@@ -1326,8 +1331,16 @@ static int b67_ac_op_sta_state(struct ieee80211_hw *hw,
 {
 	struct b67_wl *wl = hw->priv;
 	struct b67_ac_sta *s = (void *)sta->drv_priv;
+	unsigned int stas = 0;
 
 	if (old_state == IEEE80211_STA_NOTEXIST) {
+		/*
+		 * A key slot for each: hostapd knows max_ap_assoc_sta, but does
+		 * not refuse a station for it. A restart adds no station.
+		 */
+		ieee80211_iterate_stations_mtx(hw, b67_ac_sta_count, &stas);
+		if (stas >= B67_AC_STAS && !wl->mac_held)
+			return -ENOBUFS;
 		skb_queue_head_init(&s->held);
 	} else if (new_state == IEEE80211_STA_NOTEXIST) {
 		if (wl->ac_dev->ps_sta == sta)
@@ -1963,6 +1976,7 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 				     BIT(NL80211_IFTYPE_MONITOR);
 	hw->wiphy->software_iftypes |= BIT(NL80211_IFTYPE_AP_VLAN);
 	hw->wiphy->flags |= WIPHY_FLAG_HAS_CHANNEL_SWITCH;
+	hw->wiphy->max_ap_assoc_sta = B67_AC_STAS;
 	hw->wiphy->cipher_suites = b67_ac_ciphers;
 	hw->wiphy->n_cipher_suites = ARRAY_SIZE(b67_ac_ciphers);
 	hw->queues = B67_AC_TX_FIFOS;

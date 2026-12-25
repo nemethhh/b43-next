@@ -22,14 +22,6 @@
 #define B67_AC_SH_KEYW_PTR	0x0030
 #define B67_AC_KEYW_ROWS	4
 
-/*
- * A slot is a row and two entries, as rev 130's B67_KEY_STA(), up to the last
- * entry that the RX status can name
- */
-#define B67_AC_KEY_ENTRY(slot)	(8 + 2 * (slot))
-#define B67_AC_KEY_SLOT(entry)	(((entry) - 8) / 2)
-#define B67_AC_KEY_SLOTS	B67_AC_KEY_SLOT(B67_AC_KEYS)
-
 static void b67_ac_key_word(struct b67_wl *wl,
 			    const struct ieee80211_key_conf *key, u16 word)
 {
