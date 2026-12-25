@@ -70,6 +70,7 @@ void b67_ac_dma_awake(struct b67_ac_dma *d, struct ieee80211_sta *sta);
 void b67_ac_dma_txstatus(struct b67_ac_dma *d);
 void b67_ac_dma_rx(struct b67_ac_dma *d);
 bool b67_ac_dma_pending(struct b67_ac_dma *d);
+bool b67_ac_dma_rx_dead(struct b67_ac_dma *d);
 void b67_ac_dma_stall(struct b67_ac_dma *d, bool beacons,
 		      struct b67_ac_stall *s);
 void b67_ac_dma_debugfs(struct b67_ac_dma *d, struct dentry *dir);

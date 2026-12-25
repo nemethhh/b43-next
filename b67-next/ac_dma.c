@@ -66,6 +66,15 @@
 #define B67_AC_RX_FIFOS		0x5	/* 0 and 2 */
 #define B67_AC_RX_BUF		4096
 #define B67_AC_RX_POSTED	(B67_AC_DESCS - 1)
+/*
+ * The microcode's counts of the frames that FIFO 0 and FIFO 2 lost, as
+ * brcmsmac's macstat rxf0ovfl. Measured: the second one rises when only
+ * FIFO 2's engine is off.
+ */
+#define B67_AC_SH_RX0_LOST	0x013A
+#define B67_AC_SH_RX2_LOST	0x013C
+#define B67_AC_RX_DEAD_TICKS	3
+#define B67_AC_RX_DEAD_LOST	8
 #define B67_AC_RXHDR_LEN	48
 #define B67_AC_RX_PAD		2
 #define B67_AC_PLCP_LEN		6
@@ -227,6 +236,9 @@ struct b67_ac_rxq {
 	struct sk_buff *skb[B67_AC_DESCS];
 	dma_addr_t map[B67_AC_DESCS];
 	unsigned int next;		/* The next slot the engine fills */
+	unsigned int seen;		/* The engine's slot at the last check */
+	unsigned int stood;		/* Checks since it moved */
+	u16 lost;			/* The count of lost frames then */
 	/* Of the last PLCP header with a rate, for the rest of its A-MPDU */
 	u8 plcp[B67_AC_PLCP_LEN];
 	u16 time;
@@ -1909,6 +1921,40 @@ bool b67_ac_dma_pending(struct b67_ac_dma *d)
 		tx |= d->txq[f].head != d->txq[f].tail;
 	spin_unlock_bh(&d->lock);
 	return tx;
+}
+
+/*
+ * At each tick of the watchdog: whether a receive FIFO has stopped. Its engine
+ * takes no frame for some ticks, though a buffer is posted, and since then the
+ * MAC has lost frames of this FIFO.
+ */
+bool b67_ac_dma_rx_dead(struct b67_ac_dma *d)
+{
+	unsigned int f, cur;
+	bool dead = false;
+	u16 lost;
+
+	for (f = 0; f < B67_LMAC_RX_FIFOS_MAX; f++) {
+		struct b67_ac_rxq *q = &d->rxq[f];
+
+		if (!(B67_AC_RX_FIFOS & BIT(f)))
+			continue;
+		cur = b67_ac_rx_cur(d, f);
+		lost = b67_shm_read16(d->wl, B67_SHM_SHARED,
+				      f ? B67_AC_SH_RX2_LOST :
+					  B67_AC_SH_RX0_LOST);
+		if (cur != q->seen ||
+		    cur == (q->next + B67_AC_RX_POSTED) % B67_AC_DESCS) {
+			q->seen = cur;
+			q->stood = 0;
+			q->lost = lost;
+			continue;
+		}
+		if (++q->stood >= B67_AC_RX_DEAD_TICKS &&
+		    (u16)(lost - q->lost) >= B67_AC_RX_DEAD_LOST)
+			dead = true;
+	}
+	return dead;
 }
 
 /*

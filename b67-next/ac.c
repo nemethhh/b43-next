@@ -86,6 +86,7 @@ struct b67_ac_dev {
 	struct wiphy_delayed_work watchdog;
 	unsigned int ticks;
 	unsigned int txerr_ticks;
+	bool rx_dead;		/* A receive FIFO has stopped */
 	unsigned int restarts;	/* In a row */
 	unsigned long restarted;	/* The last, in jiffies */
 	bool held;		/* The next one waits */
@@ -448,6 +449,7 @@ static int b67_ac_up(struct b67_wl *wl)
 	b67_ac_radar_check(wl);
 	m->ticks = 0;
 	m->txerr_ticks = 0;
+	m->rx_dead = false;
 	/* The frames that waited for a TX status before a down or a hang */
 	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
 		b67_ac_tx_pull(wl, ac);
@@ -601,6 +603,20 @@ static void b67_ac_tpc_watch(struct b67_wl *wl)
 	b67_lmac_resume(wl);
 }
 
+/*
+ * A receive FIFO can stop for good, and only the chip's restart helps. With
+ * FIFO 2 stopped, the AP keeps its clients, but the MAC acknowledges no
+ * management frame, so no new client gets in.
+ */
+static void b67_ac_rx_watch(struct b67_wl *wl)
+{
+	struct b67_ac_dev *m = wl->ac_dev;
+
+	mutex_lock(&m->service);
+	m->rx_dead = b67_ac_dma_rx_dead(m->dma);
+	mutex_unlock(&m->service);
+}
+
 /* Each error bit of the FIFOs' DMA engines is logged once */
 static void b67_ac_dma_errors(struct b67_wl *wl)
 {
@@ -673,6 +689,7 @@ static bool b67_ac_hung(struct b67_wl *wl)
 		m->txerr_ticks = 0;
 	return reason & B67_IRQ_TIMER0 ||
 	       m->txerr_ticks >= B67_AC_TXERR_TICKS ||
+	       m->rx_dead ||
 	       !(wl->state & B67_STATE_MAC_EN) ||
 	       wl->state & B67_STATE_FAULTED;
 }
@@ -719,12 +736,15 @@ static void b67_ac_watchdog(struct wiphy *wiphy, struct wiphy_work *work)
 		b67_ac_tempsense(wl);
 	b67_ac_irq_missed(wl);
 	b67_ac_dma_errors(wl);
+	b67_ac_rx_watch(wl);
 	b67_ac_tpc_watch(wl);
 	stalled = b67_ac_tx_watch(wl);
 	if ((b67_ac_hung(wl) || stalled) && b67_ac_restart_due(wl)) {
-		dev_err(&wl->core->dev, "restart: interrupt reason 0x%08x, state 0x%04x, PHY TX errors for %u s%s\n",
+		dev_err(&wl->core->dev, "restart: interrupt reason 0x%08x, state 0x%04x, PHY TX errors for %u s%s%s\n",
 			b67_read32(wl, B67_MMIO_GEN_IRQ_REASON), wl->state,
-			m->txerr_ticks, stalled ? ", TX stall" : "");
+			m->txerr_ticks,
+			m->rx_dead ? ", RX FIFO stopped" : "",
+			stalled ? ", TX stall" : "");
 		/* mac80211's start comes after this work, with the rest of it */
 		ieee80211_restart_hw(hw);
 		b67_ac_down(wl);
