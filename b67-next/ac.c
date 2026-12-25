@@ -546,6 +546,8 @@ static void b67_ac_down(struct b67_wl *wl)
 	if (!m->up)
 		return;
 	m->up = false;
+	/* A sender on another CPU may have seen m->up, as ath10k_drain_tx() */
+	synchronize_net();
 	b67_ac_radar_check(wl);
 	wiphy_delayed_work_cancel(wl->hw->wiphy, &m->watchdog);
 	wiphy_delayed_work_cancel(wl->hw->wiphy, &m->beacon);
