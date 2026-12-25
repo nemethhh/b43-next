@@ -1456,8 +1456,12 @@ static void b67_ac_op_bss_info_changed(struct ieee80211_hw *hw,
 	b67_ac_beacon_forget(wl->ac_dev);
 }
 
-#define B67_AC_FIFS	(FIF_FCSFAIL | FIF_CONTROL | FIF_OTHER_BSS | \
-			 FIF_BCN_PRBRESP_PROMISC | FIF_ALLMULTI)
+/*
+ * Not FIF_FCSFAIL and FIF_OTHER_BSS (KEEP_BAD and PROMISC): with them data
+ * frames go to RX FIFO 2, and it can then stop for good. The chip's own
+ * firmware with a monitor loses it too.
+ */
+#define B67_AC_FIFS	(FIF_CONTROL | FIF_BCN_PRBRESP_PROMISC | FIF_ALLMULTI)
 
 static void b67_ac_op_configure_filter(struct ieee80211_hw *hw,
 				       unsigned int changed,
@@ -1468,12 +1472,8 @@ static void b67_ac_op_configure_filter(struct ieee80211_hw *hw,
 	u32 f = 0;
 
 	*total &= B67_AC_FIFS;
-	if (*total & FIF_FCSFAIL)
-		f |= B67_MACCTL_KEEP_BAD;
 	if (*total & FIF_CONTROL)
 		f |= B67_MACCTL_KEEP_CTL;
-	if (*total & FIF_OTHER_BSS)
-		f |= B67_MACCTL_PROMISC;
 	if (*total & FIF_BCN_PRBRESP_PROMISC)
 		f |= B67_MACCTL_BEACPROMISC;
 	m->filter = f;
