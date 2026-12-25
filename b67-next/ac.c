@@ -20,6 +20,7 @@
 #include <linux/delay.h>
 #include <linux/etherdevice.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/of_net.h>
 #include <linux/ratelimit.h>
 #include <linux/slab.h>
@@ -61,6 +62,7 @@
 #define B67_AC_IRQS		(B67_AC_IRQ_DMA | B67_IRQ_TX_OK | \
 				 B67_IRQ_TBTT_INDI)
 #define B67_AC_GROUP_MAX	128	/* Frames waiting for a DTIM beacon */
+#define B67_AC_FLUSH_US		500000	/* As B67_FLUSH_MS */
 #define B67_AC_REKEY_MS		100	/* The longest wait for a new key */
 #define B67_AC_RX_FIFO_IRQS	0x5	/* FIFOs 0 and 2 */
 /* No 160 MHz frame without a beacon of the AP in this time */
@@ -1466,7 +1468,8 @@ static int b67_ac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	int err;
 
 	if (cmd == SET_KEY) {
-		err = wl->ac_dev->up ? b67_ac_key_set(wl, vif, sta, key) : 1;
+		err = wl->ac_dev->up ?
+			b67_ac_key_set(wl, wl->ac_dev->dma, vif, sta, key) : 1;
 		if (!err && ptk)
 			WRITE_ONCE(s->ptk, key);
 		if (ptk)
@@ -1484,6 +1487,24 @@ static int b67_ac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 		ieee80211_purge_tx_queue(hw, &s->held);
 	}
 	return 0;
+}
+
+/*
+ * Before a station's keys go, as iwlwifi's iwl_mvm_mac_flush_sta(): its frames
+ * need them. mac80211 holds the wiphy lock meanwhile.
+ */
+static void b67_ac_op_flush_sta(struct ieee80211_hw *hw,
+				struct ieee80211_vif *vif,
+				struct ieee80211_sta *sta)
+{
+	struct b67_wl *wl = hw->priv;
+	bool queued;
+
+	if (!wl->ac_dev->up || wl->mac_held)
+		return;
+	if (read_poll_timeout(b67_ac_dma_sta_queued, queued, !queued, 1000,
+			      B67_AC_FLUSH_US, false, wl->ac_dev->dma, sta))
+		dev_warn(&wl->core->dev, "frames of a station that left are still queued\n");
 }
 
 /* Of a station, the BSSID's entry of the address match table */
@@ -1570,6 +1591,7 @@ static const struct ieee80211_ops b67_ac_ops = {
 	.conf_tx		= b67_ac_op_conf_tx,
 	.set_tim		= b67_ac_op_set_tim,
 	.set_key		= b67_ac_op_set_key,
+	.flush_sta		= b67_ac_op_flush_sta,
 	.ampdu_action		= b67_ac_op_ampdu_action,
 	.sta_state		= b67_ac_op_sta_state,
 	.pre_channel_switch	= b67_ac_op_pre_channel_switch,

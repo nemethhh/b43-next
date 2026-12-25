@@ -13,6 +13,7 @@
 #include <linux/unaligned.h>
 #include <net/mac80211.h>
 
+#include "ac_dma.h"
 #include "ac_key.h"
 #include "b67.h"
 #include "main.h"
@@ -38,10 +39,14 @@ static void b67_ac_key_word(struct b67_wl *wl,
  * 1 leaves the key to mac80211: an access point's group keys, TKIP group keys
  * and those for management frames. A pairwise key that the chip does not take
  * is an error, and the station's join fails.
- * A new key gets another slot than the last one: the core would encrypt the
- * frames still in the rings with the new key and their old packet numbers.
+ *
+ * The slot is the free one that was given out longest ago, as iwlwifi's
+ * iwl_mvm_set_fw_key_idx(). A slot is not free while a frame in a FIFO needs
+ * its old key: the core would encrypt it with the new one, and its packet
+ * number would come twice with that key.
  */
-int b67_ac_key_set(struct b67_wl *wl, const struct ieee80211_vif *vif,
+int b67_ac_key_set(struct b67_wl *wl, struct b67_ac_dma *dma,
+		   const struct ieee80211_vif *vif,
 		   const struct ieee80211_sta *sta,
 		   struct ieee80211_key_conf *key)
 {
@@ -55,7 +60,8 @@ int b67_ac_key_set(struct b67_wl *wl, const struct ieee80211_vif *vif,
 		return -EOPNOTSUPP;
 	for (i = 1; i <= B67_AC_KEY_SLOTS; i++) {
 		slot = (wl->rx_key_last + i) % B67_AC_KEY_SLOTS;
-		if (!test_bit(B67_AC_KEY_ENTRY(slot), wl->rx_keys))
+		if (!test_bit(B67_AC_KEY_ENTRY(slot), wl->rx_keys) &&
+		    !b67_ac_dma_key_queued(dma, B67_AC_KEY_ENTRY(slot)))
 			break;
 	}
 	if (i > B67_AC_KEY_SLOTS)

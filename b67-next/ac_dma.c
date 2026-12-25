@@ -1329,6 +1329,29 @@ bool b67_ac_dma_sta_queued(struct b67_ac_dma *d, struct ieee80211_sta *sta)
 	return queued;
 }
 
+/* Whether a frame in a FIFO still needs the key of @entry */
+bool b67_ac_dma_key_queued(struct b67_ac_dma *d, unsigned int entry)
+{
+	const struct b67_ac_txq *q;
+	const struct b67_ac_txh *h;
+	unsigned int fifo, slot;
+	bool queued = false;
+
+	spin_lock_bh(&d->lock);
+	for (fifo = 0; fifo < B67_AC_TX_FIFOS && !queued; fifo++) {
+		q = &d->txq[fifo];
+		for (slot = q->tail; slot != q->head && !queued;
+		     slot = (slot + 1) % B67_AC_DESCS) {
+			if (!q->skb[slot])
+				continue;
+			h = (const void *)(q->skb[slot]->data + B67_AC_TOE_LEN);
+			queued = h->cipher && h->key == entry;
+		}
+	}
+	spin_unlock_bh(&d->lock);
+	return queued;
+}
+
 static unsigned int b67_ac_txs_tries(const u32 *w, unsigned int rate)
 {
 	return w[2 + rate / 2] >> 16 * (rate % 2) & 0xff;
