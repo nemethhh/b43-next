@@ -35,6 +35,29 @@ static void b67_ac_key_word(struct b67_wl *wl,
 	b67_shm_write16(wl, B67_SHM_SHARED, 2 * i, word);
 }
 
+/* The row that a station's last key left */
+static void b67_ac_key_forget(struct b67_wl *wl, const u8 *addr)
+{
+	unsigned int slot;
+
+	for (slot = 0; slot < B67_AC_KEY_SLOTS; slot++)
+		if (b67_shm_read32(wl, B67_SHM_RCMTA, 2 * slot) ==
+		    get_unaligned_le32(addr) &&
+		    (u16)b67_shm_read32(wl, B67_SHM_RCMTA, 2 * slot + 1) ==
+		    get_unaligned_le16(addr + 4))
+			b67_amt_write(wl, slot, NULL, 0);
+}
+
+/* At a down: the core's reset leaves the key table as it is */
+void b67_ac_key_wipe(struct b67_wl *wl)
+{
+	unsigned int i;
+
+	for (i = 0; i < B67_AC_KEYS * B67_SEC_KEYSIZE / sizeof(u32); i++)
+		b67_shm_write32(wl, B67_SHM_KEY, i, 0);
+	bitmap_zero(wl->rx_keys, B67_RX_KEYS);
+}
+
 /*
  * 1 leaves the key to mac80211: an access point's group keys, TKIP group keys
  * and those for management frames. A pairwise key that the chip does not take
@@ -77,19 +100,25 @@ int b67_ac_key_set(struct b67_wl *wl, struct b67_ac_dma *dma,
 	b67_ac_key_word(wl, key, FIELD_PREP(B67_KEYW_ENTRY, entry) |
 			FIELD_PREP(B67_KEYW_ALGO, B67_KEYW_ALGO_CCMP));
 	set_bit(entry, wl->rx_keys);
-	if (pairwise)
+	if (pairwise) {
+		b67_ac_key_forget(wl, sta->addr);
 		b67_amt_write(wl, slot, sta->addr, B67_AMT_F_KEY);
+	}
 
 	key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV |
 		      IEEE80211_KEY_FLAG_SW_MGMT_TX;
 	return 0;
 }
 
-/* The key itself stays in the table, for the frames still in the rings */
+/*
+ * The key stays in the table for the frames still in the rings. A station's
+ * row and word stay too, until its next key or the slot's: the A-MPDUs that
+ * it goes on sending would come without a key, and can stop receive FIFO 2.
+ * Without the bit in rx_keys no frame counts as decrypted.
+ */
 void b67_ac_key_clear(struct b67_wl *wl, const struct ieee80211_key_conf *key)
 {
-	if (key->flags & IEEE80211_KEY_FLAG_PAIRWISE)
-		b67_amt_write(wl, B67_AC_KEY_SLOT(key->hw_key_idx), NULL, 0);
 	clear_bit(key->hw_key_idx, wl->rx_keys);
-	b67_ac_key_word(wl, key, 0);
+	if (!(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
+		b67_ac_key_word(wl, key, 0);
 }

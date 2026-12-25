@@ -560,6 +560,7 @@ static void b67_ac_down(struct b67_wl *wl)
 	wiphy_work_cancel(wl->hw->wiphy, &m->group_work);
 	ieee80211_purge_tx_queue(wl->hw, &m->group);
 	b67_lmac_stop(wl);
+	b67_ac_key_wipe(wl);
 	bcmn_core_disable(wl->core, 0);
 	b67_ac_dma_stop(m->dma);
 	wl->state = 0;
@@ -571,8 +572,6 @@ static void b67_ac_down(struct b67_wl *wl)
 	WRITE_ONCE(m->authorized, false);
 	b67_ac_beacon_forget(m);
 	ieee80211_iterate_stations_mtx(wl->hw, b67_ac_ps_purge, wl);
-	/* The reset clears the key table; a restart sets mac80211's keys again */
-	bitmap_zero(wl->rx_keys, B67_RX_KEYS);
 }
 
 /*

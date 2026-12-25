@@ -26,6 +26,7 @@ int b67_ac_key_set(struct b67_wl *wl, struct b67_ac_dma *dma,
 		   const struct ieee80211_vif *vif,
 		   const struct ieee80211_sta *sta,
 		   struct ieee80211_key_conf *key);
+void b67_ac_key_wipe(struct b67_wl *wl);
 void b67_ac_key_clear(struct b67_wl *wl, const struct ieee80211_key_conf *key);
 
 #endif /* B67_AC_KEY_H_ */
