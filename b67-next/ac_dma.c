@@ -477,7 +477,10 @@ int b67_ac_dma_start(struct b67_ac_dma *d, struct b67_lmac_rings *rings)
 	return 0;
 }
 
-/* After b67_lmac_stop(): the engines stopped, the buffers given back */
+/*
+ * The buffers given back. After the core's reset, as b67_lmac_stop() leaves
+ * receive FIFO 2's engine on; so no register access here.
+ */
 void b67_ac_dma_stop(struct b67_ac_dma *d)
 {
 	unsigned int f, i;

@@ -464,9 +464,9 @@ static int b67_ac_up(struct b67_wl *wl)
 
 fail:
 	b67_lmac_stop(wl);
-	b67_ac_dma_stop(m->dma);
 fail_core:
 	bcmn_core_disable(wl->core, 0);
+	b67_ac_dma_stop(m->dma);
 	wl->state = 0;
 	return err;
 }
@@ -555,8 +555,8 @@ static void b67_ac_down(struct b67_wl *wl)
 	wiphy_work_cancel(wl->hw->wiphy, &m->group_work);
 	ieee80211_purge_tx_queue(wl->hw, &m->group);
 	b67_lmac_stop(wl);
-	b67_ac_dma_stop(m->dma);
 	bcmn_core_disable(wl->core, 0);
+	b67_ac_dma_stop(m->dma);
 	wl->state = 0;
 	/* A restart authorizes the beamformee again */
 	if (m->bfee)
