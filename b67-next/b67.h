@@ -1503,6 +1503,7 @@ struct b67_wl {
 	u8 rx_mic[B67_RX_KEYS];
 	const struct firmware *fw[B67_NR_FW];
 	u16 state;			/* B67_STATE_* (lmac.h) */
+	bool mac_held;			/* Off in a restart, until mac80211 is done */
 	struct b67_phy_ac ac;
 	struct b67_ac_dev *ac_dev;	/* ac.c's, of a chip with ac */
 	struct b67_phy_ax ax;

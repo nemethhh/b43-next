@@ -174,6 +174,8 @@ static void b67_lmac_dma_rings(struct b67_wl *wl,
  */
 int b67_lmac_suspend(struct b67_wl *wl)
 {
+	if (wl->mac_held)
+		return 0;
 	B67_REQUIRE_RET(wl, B67_STATE_MAC_EN, 0, -EIO);
 	b67_maskset32(wl, B67_MMIO_MACCTL, ~B67_MACCTL_ENABLED, 0);
 	wl->state &= ~B67_STATE_MAC_EN;
@@ -182,6 +184,8 @@ int b67_lmac_suspend(struct b67_wl *wl)
 
 void b67_lmac_resume(struct b67_wl *wl)
 {
+	if (wl->mac_held)
+		return;
 	B67_REQUIRE(wl, B67_STATE_RUNNING, B67_STATE_MAC_EN);
 	b67_maskset32(wl, B67_MMIO_MACCTL, ~0, B67_MACCTL_ENABLED);
 	wl->state |= B67_STATE_MAC_EN;

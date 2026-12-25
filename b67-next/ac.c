@@ -435,7 +435,8 @@ static int b67_ac_up(struct b67_wl *wl)
 	b67_phy_ac_set_power(wl, wl->hw->conf.power_level);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_AGING_THRSH,
 			B67_AC_AGING_THRSH);
-	b67_lmac_enable(wl);
+	if (!wl->mac_held)
+		b67_lmac_enable(wl);
 	/* The calibration comes with the channel: b67_ac_config_chan() */
 	m->cal_due = true;
 	m->cal_160 = false;
@@ -750,6 +751,7 @@ static void b67_ac_watchdog(struct wiphy *wiphy, struct wiphy_work *work)
 		/* mac80211's start comes after this work, with the rest of it */
 		ieee80211_restart_hw(hw);
 		b67_ac_down(wl);
+		wl->mac_held = true;
 		return;
 	}
 	wiphy_delayed_work_queue(wiphy, &m->watchdog,
@@ -1027,15 +1029,35 @@ static int b67_ac_op_start(struct ieee80211_hw *hw)
 			return 0;
 		dev_err(&wl->core->dev, "up %u of %u failed: %d\n", i,
 			B67_AC_UP_TRIES, err);
-		if (i == B67_AC_UP_TRIES)
+		if (i == B67_AC_UP_TRIES) {
+			wl->mac_held = false;
 			return err;
+		}
 		msleep(1000);
 	}
 }
 
+/*
+ * After a restart. Until here the chip has no keys, and the frames of a
+ * station without a key can stop receive FIFO 2.
+ */
+static void b67_ac_op_reconfig_complete(struct ieee80211_hw *hw,
+					enum ieee80211_reconfig_type type)
+{
+	struct b67_wl *wl = hw->priv;
+
+	if (!wl->mac_held)
+		return;
+	wl->mac_held = false;
+	b67_lmac_enable(wl);
+}
+
 static void b67_ac_op_stop(struct ieee80211_hw *hw, bool suspend)
 {
-	b67_ac_down(hw->priv);
+	struct b67_wl *wl = hw->priv;
+
+	b67_ac_down(wl);
+	wl->mac_held = false;
 }
 
 /*
@@ -1512,6 +1534,7 @@ static const struct ieee80211_ops b67_ac_ops = {
 	.wake_tx_queue		= b67_ac_op_wake_tx_queue,
 	.start			= b67_ac_op_start,
 	.stop			= b67_ac_op_stop,
+	.reconfig_complete	= b67_ac_op_reconfig_complete,
 	.add_interface		= b67_ac_op_add_interface,
 	.remove_interface	= b67_ac_op_remove_interface,
 	.config			= b67_ac_op_config,
