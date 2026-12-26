@@ -134,6 +134,8 @@ struct b67_ac_dev {
 	/* The channel of a CAC that a restart cut, for cac_work */
 	struct cfg80211_chan_def cac_cut;
 	struct wiphy_work cac_work;
+	/* An AP whose channel had no full CAC: not in aps, nothing is sent */
+	bool silent;
 	/* Of a station, with B43_NEXT_B67_160: see b67_ac_tx_160() */
 	bool authorized;
 	bool cal_160;		/* Calibrated at 160 MHz since the PHY's init */
@@ -610,6 +612,7 @@ static void b67_ac_down(struct b67_wl *wl)
 	m->up = false;
 	/* A stop of the AP meanwhile is missed. A restart tells of a running one */
 	memset(m->aps, 0, sizeof(m->aps));
+	WRITE_ONCE(m->silent, false);
 	WRITE_ONCE(m->mbss_on, false);
 	/* A sender on another CPU may have seen m->up, as ath10k_drain_tx() */
 	synchronize_net();
@@ -799,6 +802,20 @@ static bool b67_ac_in_cac(struct b67_wl *wl)
 	       cfg80211_chandef_dfs_required(wl->hw->wiphy,
 					     &wl->hw->conf.chandef,
 					     NL80211_IFTYPE_AP) > 0;
+}
+
+/* A radar channel without a full CAC: a restart cut it, or it is closed */
+static bool b67_ac_no_cac(struct b67_wl *wl)
+{
+	const struct cfg80211_chan_def *def = &wl->hw->conf.chandef;
+
+	return IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
+	       cfg80211_chandef_dfs_required(wl->hw->wiphy, def,
+					     NL80211_IFTYPE_AP) > 0 &&
+	       (cfg80211_chandef_identical(def, &wl->ac_dev->cac_cut) ||
+		!cfg80211_reg_can_beacon(wl->hw->wiphy,
+					 &wl->hw->conf.chandef,
+					 NL80211_IFTYPE_AP));
 }
 
 static void b67_ac_watchdog(struct wiphy *wiphy, struct wiphy_work *work)
@@ -1089,6 +1106,12 @@ static void b67_ac_rekey_work(struct wiphy *wiphy, struct wiphy_work *work)
 		b67_ac_tx_pull(hw->priv, ac);
 }
 
+/* Not while the chip is down, and not on a channel without a full CAC */
+static bool b67_ac_may_tx(const struct b67_ac_dev *m)
+{
+	return m->up && !READ_ONCE(m->silent) && !READ_ONCE(m->cac_cut.chan);
+}
+
 /* With @more b67_ac_dma_kick() follows */
 static void b67_ac_tx(struct ieee80211_hw *hw, struct ieee80211_sta *sta,
 		      struct sk_buff *skb, bool more)
@@ -1109,7 +1132,8 @@ static void b67_ac_tx(struct ieee80211_hw *hw, struct ieee80211_sta *sta,
 	}
 	if (sta)
 		b67_ac_rekey_start(wl, sta, skb);
-	if (!m->up || b67_ac_dma_tx(m->dma, sta, skb, false, more))
+	if (!b67_ac_may_tx(m) ||
+	    b67_ac_dma_tx(m->dma, sta, skb, false, more))
 		ieee80211_free_txskb(hw, skb);
 }
 
@@ -1188,7 +1212,7 @@ static void b67_ac_cac_work(struct wiphy *wiphy, struct wiphy_work *work)
 
 	if (cfg80211_reg_can_beacon(wiphy, &m->cac_cut, NL80211_IFTYPE_AP))
 		cfg80211_radar_event(wiphy, &m->cac_cut, GFP_KERNEL);
-	m->cac_cut.chan = NULL;
+	WRITE_ONCE(m->cac_cut.chan, NULL);
 }
 
 static int b67_ac_op_start(struct ieee80211_hw *hw)
@@ -1510,8 +1534,12 @@ static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 	struct b67_ac_dev *m = wl->ac_dev;
 	int err;
 
+	/* After a channel switch the AP may send again */
+	if (m->silent && changed & BSS_CHANGED_BEACON)
+		changed |= BSS_CHANGED_BEACON_ENABLED;
 	if (changed & BSS_CHANGED_BEACON_ENABLED) {
-		b67_ac_ap_list(m, vif, conf->enable_beacon);
+		WRITE_ONCE(m->silent, conf->enable_beacon && b67_ac_no_cac(wl));
+		b67_ac_ap_list(m, vif, conf->enable_beacon && !m->silent);
 		/*
 		 * After a CAC: the channel's calibration, as the firmware
 		 * makes it after the 402 radar polls of its CAC (efw-sweep
@@ -1535,6 +1563,9 @@ static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 			b67_ac_bss_stop(wl);
 			ieee80211_purge_tx_queue(wl->hw, &m->group[0]);
 		}
+		/* No beacon goes out that could count down */
+		if (m->silent && conf->csa_active)
+			ieee80211_csa_finish(vif, 0);
 	} else if (changed & BSS_CHANGED_BEACON && m->mbss_on) {
 		/*
 		 * The next interrupt brings it. But after a channel switch the
@@ -1771,7 +1802,7 @@ static void b67_ac_op_release_buffered_frames(struct ieee80211_hw *hw,
 		hdr->frame_control |= cpu_to_le16(IEEE80211_FCTL_MOREDATA);
 	/* Not with a key that mac80211 has replaced, as b67_ac_dma_awake() */
 	key = info->control.hw_key;
-	if (!m->up || (key && key != READ_ONCE(s->ptk)) ||
+	if (!b67_ac_may_tx(m) || (key && key != READ_ONCE(s->ptk)) ||
 	    b67_ac_dma_tx(m->dma, sta, skb, false, false)) {
 		ieee80211_free_txskb(hw, skb);
 		ieee80211_sta_eosp(sta);
