@@ -131,6 +131,9 @@ struct b67_ac_dev {
 	struct wiphy_delayed_work rekey_work;
 	bool up;
 	struct b67_ac_radar *radar;	/* With B43_NEXT_B67_DFS */
+	/* The channel of a CAC that a restart cut, for cac_work */
+	struct cfg80211_chan_def cac_cut;
+	struct wiphy_work cac_work;
 	/* Of a station, with B43_NEXT_B67_160: see b67_ac_tx_160() */
 	bool authorized;
 	bool cal_160;		/* Calibrated at 160 MHz since the PHY's init */
@@ -786,6 +789,18 @@ static bool b67_ac_restart_due(struct b67_wl *wl)
 	return true;
 }
 
+/* An AP without beacons on a radar channel */
+static bool b67_ac_in_cac(struct b67_wl *wl)
+{
+	struct b67_ac_dev *m = wl->ac_dev;
+
+	return IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->vifs[0] &&
+	       !m->aps[0] &&
+	       cfg80211_chandef_dfs_required(wl->hw->wiphy,
+					     &wl->hw->conf.chandef,
+					     NL80211_IFTYPE_AP) > 0;
+}
+
 static void b67_ac_watchdog(struct wiphy *wiphy, struct wiphy_work *work)
 {
 	struct b67_ac_dev *m = container_of(work, struct b67_ac_dev,
@@ -809,6 +824,8 @@ static void b67_ac_watchdog(struct wiphy *wiphy, struct wiphy_work *work)
 			m->txerr_ticks,
 			m->rx_dead ? ", RX FIFO stopped" : "",
 			stalled ? ", TX stall" : "");
+		if (b67_ac_in_cac(wl))
+			m->cac_cut = hw->conf.chandef;
 		/* mac80211's start comes after this work, with the rest of it */
 		ieee80211_restart_hw(hw);
 		b67_ac_down(wl);
@@ -937,19 +954,15 @@ static void b67_ac_beacon_work(struct wiphy *wiphy, struct wiphy_work *work)
 }
 
 /*
- * The own address, for which the microcode acknowledges. Not in a CAC, an AP
- * without beacons on a radar channel: nothing may go out there. A second AP's
- * has no row (b67_ac_mbss_add()).
+ * The own address, for which the microcode acknowledges. Not in a CAC: nothing
+ * may go out there. A second AP's has no row (b67_ac_mbss_add()).
  */
 static void b67_ac_self_write(struct b67_wl *wl)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
 	struct ieee80211_vif *vif = m->vifs[0] ? m->vifs[0] : m->mgd;
 
-	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
-	    m->vifs[0] && !m->aps[0] &&
-	    cfg80211_chandef_dfs_required(wl->hw->wiphy, &wl->hw->conf.chandef,
-					  NL80211_IFTYPE_AP) > 0)
+	if (b67_ac_in_cac(wl))
 		b67_amt_write(wl, B67_AMT_SELF, NULL, 0);
 	else
 		b67_amt_write(wl, B67_AMT_SELF, vif->addr, B67_AMT_F_SELF);
@@ -1150,6 +1163,34 @@ static void b67_ac_op_wake_tx_queue(struct ieee80211_hw *hw,
 	b67_ac_tx_pull(hw->priv, txq->ac);
 }
 
+/*
+ * mac80211's CAC timer goes on over a restart, but the detector was off. A CAC
+ * must listen without a break, so this one must not succeed. No call ends just
+ * the CAC: report a radar, as ath10k_recalc_radar_detection() does. That is for
+ * a CAC that still runs. If its timer has run out, mac80211 may have ended it
+ * before this, or ends it before the report's work: b67_ac_cac_work() comes
+ * after both.
+ */
+static void b67_ac_cac_fail(struct b67_wl *wl)
+{
+	if (!wl->ac_dev->cac_cut.chan)
+		return;
+	dev_warn(&wl->core->dev, "restart in a CAC: this CAC does not count\n");
+	if (wl->hw->conf.radar_enabled)
+		ieee80211_radar_detected(wl->hw, NULL);
+	wiphy_work_queue(wl->hw->wiphy, &wl->ac_dev->cac_work);
+}
+
+/* An AP may send on the channel only if the cut CAC succeeded: close it */
+static void b67_ac_cac_work(struct wiphy *wiphy, struct wiphy_work *work)
+{
+	struct b67_ac_dev *m = container_of(work, struct b67_ac_dev, cac_work);
+
+	if (cfg80211_reg_can_beacon(wiphy, &m->cac_cut, NL80211_IFTYPE_AP))
+		cfg80211_radar_event(wiphy, &m->cac_cut, GFP_KERNEL);
+	m->cac_cut.chan = NULL;
+}
+
 static int b67_ac_op_start(struct ieee80211_hw *hw)
 {
 	struct b67_wl *wl = hw->priv;
@@ -1169,6 +1210,7 @@ static int b67_ac_op_start(struct ieee80211_hw *hw)
 			wl->ac_dev->mgd = NULL;
 			memset(wl->ac_dev->vifs, 0,
 			       sizeof(wl->ac_dev->vifs));
+			b67_ac_cac_fail(wl);
 			return err;
 		}
 		msleep(1000);
@@ -1188,6 +1230,7 @@ static void b67_ac_op_reconfig_complete(struct ieee80211_hw *hw,
 		return;
 	wl->mac_held = false;
 	b67_lmac_enable(wl);
+	b67_ac_cac_fail(wl);
 }
 
 static void b67_ac_op_stop(struct ieee80211_hw *hw, bool suspend)
@@ -1196,6 +1239,7 @@ static void b67_ac_op_stop(struct ieee80211_hw *hw, bool suspend)
 
 	b67_ac_down(wl);
 	wl->mac_held = false;
+	b67_ac_cac_fail(wl);
 }
 
 /*
@@ -2247,6 +2291,7 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 		skb_queue_head_init(&wl->ac_dev->group[i]);
 	wiphy_work_init(&wl->ac_dev->group_work, b67_ac_group_work);
 	wiphy_work_init(&wl->ac_dev->ps_work, b67_ac_ps_work);
+	wiphy_work_init(&wl->ac_dev->cac_work, b67_ac_cac_work);
 	wiphy_delayed_work_init(&wl->ac_dev->rekey_work, b67_ac_rekey_work);
 	mutex_init(&wl->ac_dev->service);
 	err = b67_ac_of_addr(core, wl->addr);
