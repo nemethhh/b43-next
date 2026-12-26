@@ -1353,6 +1353,9 @@ static int b67_ac_op_conf_tx(struct ieee80211_hw *hw,
 	struct b67_wl *wl = hw->priv;
 	int err;
 
+	/* Between a down and mac80211's restart, which sets them again */
+	if (!wl->ac_dev->up)
+		return 0;
 	/* The microcode has one set of them, the first BSS's */
 	if (vif == wl->ac_dev->vifs[1])
 		return 0;
