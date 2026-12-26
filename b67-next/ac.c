@@ -1572,6 +1572,15 @@ static const u32 b67_ac_ciphers[] = {
 	WLAN_CIPHER_SUITE_BIP_GMAC_256,
 };
 
+/* mac80211 joins @skb to a slow path @head with the fast path's header length */
+static bool b67_ac_op_can_aggregate_in_amsdu(struct ieee80211_hw *hw,
+					     struct sk_buff *head,
+					     struct sk_buff *skb)
+{
+	return IEEE80211_SKB_CB(head)->control.flags &
+	       IEEE80211_TX_CTRL_FAST_XMIT;
+}
+
 static const struct ieee80211_ops b67_ac_ops = {
 	.add_chanctx		= ieee80211_emulate_add_chanctx,
 	.remove_chanctx		= ieee80211_emulate_remove_chanctx,
@@ -1592,6 +1601,7 @@ static const struct ieee80211_ops b67_ac_ops = {
 	.set_key		= b67_ac_op_set_key,
 	.flush_sta		= b67_ac_op_flush_sta,
 	.ampdu_action		= b67_ac_op_ampdu_action,
+	.can_aggregate_in_amsdu	= b67_ac_op_can_aggregate_in_amsdu,
 	.sta_state		= b67_ac_op_sta_state,
 	.pre_channel_switch	= b67_ac_op_pre_channel_switch,
 	.sta_notify		= b67_ac_op_sta_notify,
