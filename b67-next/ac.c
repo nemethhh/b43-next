@@ -74,6 +74,8 @@
  */
 #define B67_AC_SH_TXBF_BLK	0x00b0
 #define B67_AC_TXBF_SLOT0	0x38
+/* Of word 0: a report is there. The firmware clears it when a client leaves */
+#define B67_AC_TXBF_W0_REPORT	0x0100
 /* With the microcode's own 0x001d there is no sounding */
 #define B67_AC_TXBF_W4		0x0015
 /* Sound with 4 RF cores; the microcode adds their mask, 0x0f00 */
@@ -1280,6 +1282,10 @@ static void b67_ac_txbf_link(struct b67_wl *wl, struct ieee80211_vif *vif,
 		return;
 	slot = 2 * b67_shm_read16(wl, B67_SHM_SHARED, B67_AC_SH_TXBF_BLK) +
 	       B67_AC_TXBF_SLOT0;
+	/* Not the report of the slot's last station */
+	b67_shm_write16(wl, B67_SHM_SHARED, slot,
+			b67_shm_read16(wl, B67_SHM_SHARED, slot) &
+			~B67_AC_TXBF_W0_REPORT);
 	b67_shm_write16(wl, B67_SHM_SHARED, slot + 8, B67_AC_TXBF_W4);
 	b67_shm_write16(wl, B67_SHM_SHARED, slot + 10, B67_AC_TXBF_W5);
 	b67_shm_write16(wl, B67_SHM_SHARED, slot + 12, B67_AC_TXBF_W6);
