@@ -549,6 +549,8 @@ static void b67_ac_down(struct b67_wl *wl)
 	if (!m->up)
 		return;
 	m->up = false;
+	/* A stop of the AP meanwhile is missed. A restart tells of a running one */
+	m->ap = NULL;
 	/* A sender on another CPU may have seen m->up, as ath10k_drain_tx() */
 	synchronize_net();
 	b67_ac_radar_check(wl);
@@ -1032,6 +1034,8 @@ static int b67_ac_op_start(struct ieee80211_hw *hw)
 			B67_AC_UP_TRIES, err);
 		if (i == B67_AC_UP_TRIES) {
 			wl->mac_held = false;
+			/* mac80211 closes them without telling the driver */
+			wl->ac_dev->vif = NULL;
 			return err;
 		}
 		msleep(1000);
