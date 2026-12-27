@@ -1110,8 +1110,7 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 			b67_phy_ac_tpc_start_target(wl);
 		b67_ac_beacon_chan(wl);
 	}
-	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
-	    (wl->ac_dev->vifs[0] || wl->ac_dev->mgd))
+	if (wl->ac_dev->vifs[0] || wl->ac_dev->mgd)
 		b67_ac_self_write(wl);
 	b67_lmac_resume(wl);
 	return err;
