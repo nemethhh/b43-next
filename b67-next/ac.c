@@ -1050,9 +1050,12 @@ static void b67_ac_beacon_work(struct wiphy *wiphy, struct wiphy_work *work)
 static void b67_ac_self_write(struct b67_wl *wl)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
-	struct ieee80211_vif *vif = m->vifs[0] ? m->vifs[0] : m->mgd;
+	struct ieee80211_vif *vif = m->vifs[0];
 
-	if (b67_ac_in_cac(wl))
+	/* Without a beacon the mode is off, and with it a second address */
+	if (m->mgd && !m->aps[0])
+		vif = m->mgd;
+	if (vif != m->mgd && b67_ac_in_cac(wl))
 		b67_amt_write(wl, B67_AMT_SELF, NULL, 0);
 	else
 		b67_amt_write(wl, B67_AMT_SELF, vif->addr, B67_AMT_F_SELF);
@@ -1655,7 +1658,7 @@ static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 		if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->aps[0] &&
 		    m->cal_due)
 			b67_ac_calibrate(wl);
-		if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS))
+		if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) || m->mgd)
 			b67_ac_self_write(wl);
 		if (modparam_ac_mbss) {
 			err = b67_ac_mbss_changed(wl, vif, conf, on);
