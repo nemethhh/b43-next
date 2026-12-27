@@ -350,30 +350,47 @@ static bool b43_radar_cut(const struct b43_radar *r)
 	return r->max_trains && r->trains >= r->max_trains;
 }
 
-/* Whether the newest pulse ends a train of type t. */
+/*
+ * Whether the newest pulse ends a train of type t. Its interval is that to a
+ * pulse before it or, with any_pair, that of any two pulses like it: the last
+ * neighbours may lie earlier, with our own frames over the pulses after them.
+ * These other pairs take half of max_trains at most, the rest is for the
+ * newest pulses.
+ */
 static bool b43_radar_type_seen(struct b43_radar *r,
 				const struct b43_radar_type *t)
 {
 	const struct b43_radar_pulse *p = b43_radar_hist(r, 0);
+	bool any_pair = r->any_pair && b43_radar_chip_type(t);
+	u32 span = B43_RADAR_US((u32)t->burst_ms * 1000) + B43_RADAR_TOL;
 	u32 lo = B43_RADAR_US(t->pri_min) - B43_RADAR_TOL;
 	u32 hi = B43_RADAR_US(t->pri_max) + B43_RADAR_TOL;
-	unsigned int j;
+	unsigned int i, j;
 
 	if (p->width < b43_radar_wmin(r, t) || p->width > t->wmax)
 		return false;
-	for (j = 1; j < r->n; j++) {
-		const struct b43_radar_pulse *q = b43_radar_hist(r, j);
-		u32 pri = p->ts - q->ts;
+	for (i = 0; i < (any_pair ? r->n : 1); i++) {
+		const struct b43_radar_pulse *a = b43_radar_hist(r, i);
 
-		if (pri > hi)
+		if (p->ts - a->ts > span ||
+		    (i && r->max_trains && r->trains >= r->max_trains / 2))
 			break;
-		if (pri < lo || !b43_radar_fits(r, t, p, q))
+		if (!b43_radar_fits(r, t, p, a))
 			continue;
-		if (b43_radar_cut(r))
-			return false;
-		r->trains++;
-		if (b43_radar_train(r, t, pri))
-			return true;
+		for (j = i + 1; j < r->n; j++) {
+			const struct b43_radar_pulse *q = b43_radar_hist(r, j);
+			u32 pri = a->ts - q->ts;
+
+			if (pri > hi)
+				break;
+			if (pri < lo || !b43_radar_fits(r, t, p, q))
+				continue;
+			if (b43_radar_cut(r))
+				return false;
+			r->trains++;
+			if (b43_radar_train(r, t, pri))
+				return true;
+		}
 	}
 	return false;
 }

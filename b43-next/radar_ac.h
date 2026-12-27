@@ -89,6 +89,8 @@ struct b43_radar {
 	unsigned int need_pct;
 	/* Leave out the starts of Wi-Fi frames, see b43_radar_frame(). */
 	bool skip_frames;
+	/* Take a train's interval from any two of its pulses. */
+	bool any_pair;
 	/*
 	 * The trains that one call of the matcher tries at most, 0 for no
 	 * limit, those it has tried, and the calls that came to the limit.
