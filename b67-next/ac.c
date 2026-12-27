@@ -1035,7 +1035,8 @@ static void b67_ac_self_write(struct b67_wl *wl)
 /*
  * A chanspec change: a switch where the PHY has one, an init otherwise. An
  * init also where it arms the radar detector: the firmware arms it in an
- * up's init, and its switches arm nothing (phy_ac.c).
+ * up's init, and its switches arm nothing (phy_ac.c). To 160 MHz a station
+ * switches, as the firmware does.
  */
 static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 {
@@ -1051,7 +1052,8 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 	 * After 160 MHz a switch is enough for a scan's visit. An init leaves
 	 * nothing of it on the channel to stay on.
 	 */
-	if (b67_phy_ac_radar_known(chanspec) ||
+	if ((b67_phy_ac_radar_known(chanspec) &&
+	     (!b67_phy_ac_160(chanspec) || wl->ac_dev->vifs[0])) ||
 	    (wl->ac.was_160 && !b67_phy_ac_160(chanspec) &&
 	     !(wl->hw->conf.flags & IEEE80211_CONF_OFFCHANNEL)))
 		err = -EOPNOTSUPP;

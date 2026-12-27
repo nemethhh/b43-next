@@ -2726,12 +2726,14 @@ static const struct b67_phy_ac_radar_th *b67_phy_ac_radar_th(u16 chanspec)
 }
 
 /*
- * Whether an init on @chanspec arms the radar detector with its thresholds.
- * Not at 160 MHz: b67_phy_ac_radar_160() is there, but how many radars it
- * finds while an AP sends is not measured yet.
+ * Whether an init on @chanspec arms a radar detector. At 160 MHz the second one
+ * has the upper half, 52 to 64, with the values of 80 MHz there:
+ * b67_phy_ac_radar_160().
  */
 bool b67_phy_ac_radar_known(u16 chanspec)
 {
+	if (b67_phy_ac_160(chanspec))
+		chanspec = b67_phy_ac_half(chanspec, 1);
 	return b67_phy_ac_radar_th(chanspec);
 }
 

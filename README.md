@@ -68,9 +68,8 @@ BCM4366c0 on the DFS chanspecs whose thresholds its firmware's traces
 have, for tests only: its detector is not certified and misses some radar
 pulses ([`docs/b67-4366c0-todo.md`](docs/b67-4366c0-todo.md)).
 `B43_NEXT_B67_160=y` gives b67's BCM4366c0 160 MHz on the channels 36 to 64,
-as a station with its primary channel on 36 to 48. For tests only: not tried
-on air yet. An AP at 160 MHz is refused, as its radar detector there is not
-known.
+with the primary channel on 36 to 48. For tests only. An AP needs
+`B43_NEXT_B67_DFS=y` for it, as 52 to 64 are radar channels.
 `B43_NEXT_CSA=y` lets an AP switch channels with channel switch
 announcements (hostapd's `chan_switch`).
 `B43_NEXT_KERNEL_BUS=y` builds the driver alone, on the kernel's bcma and
