@@ -34,6 +34,9 @@ void b67_color_dump(struct b67_wl *wl, struct seq_file *s);
 int b67_color_switch(struct b67_wl *wl, bool on);
 /* A MAC address to three shared memory words from @offset */
 void b67_write_addr(struct b67_wl *wl, u16 offset, const u8 *addr);
+void b67_write_ssid(struct b67_wl *wl, u8 idx, const u8 *ssid,
+		    unsigned int len);
+void b67_ssid_len(struct b67_wl *wl, u8 idx, u8 mask, u8 set);
 /* Of the station interface */
 void b67_up_words(struct b67_wl *wl);
 void b67_self_blank(struct b67_wl *wl, bool blank);

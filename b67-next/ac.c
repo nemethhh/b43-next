@@ -101,12 +101,19 @@ struct b67_ac_dev {
 	struct debugfs_u32_array temp_file;
 	struct ieee80211_supported_band band_2g;
 	struct ieee80211_supported_band band_5g;
-	struct ieee80211_vif *vif;	/* The station's or the AP's */
-	struct ieee80211_vif *ap;	/* With its beacon on */
+	/* Of a station, as wl->mgd of the AX part. Not beside an AP yet */
+	struct ieee80211_vif *mgd;
+	/* The APs', without a gap */
+	struct ieee80211_vif *vifs[B67_AC_BSSES];
+	/* Those with their beacon on, without a gap */
+	struct ieee80211_vif *aps[B67_AC_BSSES];
 	struct wiphy_delayed_work beacon;
 	spinlock_t pull_lock;		/* A round over mac80211's TX queues */
 	struct sk_buff_head group;	/* For after a DTIM beacon */
 	unsigned int tbtts;		/* Counted by the interrupts */
+	bool mbss_on;			/* The mode for several BSSes */
+	unsigned int mbss_tbtt;		/* Of its last beacons */
+	struct b67_ac_mbss mbss;
 	unsigned int csa_tbtt;		/* Of the last step of a countdown */
 	struct wiphy_work group_work;
 	u32 filter;		/* MACCTL's filter bits */
@@ -126,6 +133,24 @@ struct b67_ac_dev {
 	bool cal_160;		/* Calibrated at 160 MHz since the PHY's init */
 	u8 bssid[ETH_ALEN];
 	unsigned long beacon_rx;	/* The AP's last one, in jiffies */
+};
+
+/* As b67_combinations(), without the station interface */
+static const struct ieee80211_iface_limit b67_ac_mbss_limits[] = {
+	{ .max = B67_AC_BSSES, .types = BIT(NL80211_IFTYPE_AP) },
+};
+
+static const struct ieee80211_iface_combination b67_ac_mbss_comb = {
+	.limits = b67_ac_mbss_limits,
+	.n_limits = ARRAY_SIZE(b67_ac_mbss_limits),
+	.max_interfaces = B67_AC_BSSES,
+	.num_different_channels = 1,
+	.beacon_int_infra_match = true,
+};
+
+/* What the addresses of two APs have in common */
+static const u8 b67_ac_addr_mask[ETH_ALEN] = {
+	0xff, 0xff, 0xff, 0xff, 0xff, (u8)~(B67_AC_PLACES - 1),
 };
 
 static struct ieee80211_rate b67_ac_rates[] = {
@@ -153,6 +178,10 @@ MODULE_PARM_DESC(ac_chanspec, "BCM4366c0: the first chanspec of each bus, and wi
 static bool modparam_ac_txbf = true;
 module_param_named(ac_txbf, modparam_ac_txbf, bool, 0444);
 MODULE_PARM_DESC(ac_txbf, "BCM4366c0: beamform to one VHT beamformee, if the VASIP files are there (default on)");
+
+static bool modparam_ac_mbss;
+module_param_named(ac_mbss, modparam_ac_mbss, bool, 0444);
+MODULE_PARM_DESC(ac_mbss, "BCM4366c0: up to two access points on a radio, whose addresses differ in the low 3 bits only; no radar detection with it (default off)");
 
 static bool b67_ac_20mhz(u16 chanspec)
 {
@@ -297,6 +326,15 @@ void b67_ac_rx_beacon(struct b67_wl *wl, const u8 *bssid)
 		WRITE_ONCE(m->beacon_rx, jiffies);
 }
 
+/*
+ * In the mode for several BSSes DTIM_TBTT comes before a DTIM beacon and
+ * TBTT_INDI before the others, both 5 ms before it (read in a trace)
+ */
+static u32 b67_ac_irqs(const struct b67_ac_dev *m)
+{
+	return B67_AC_IRQS | (READ_ONCE(m->mbss_on) ? B67_IRQ_DTIM_TBTT : 0);
+}
+
 static irqreturn_t b67_ac_irq(int irq, void *data)
 {
 	struct b67_wl *wl = data;
@@ -306,7 +344,7 @@ static irqreturn_t b67_ac_irq(int irq, void *data)
 		return IRQ_NONE;
 	reason = b67_read32(wl, B67_MMIO_GEN_IRQ_REASON);
 	/* All ones: the chip does not answer. The watchdog restarts it */
-	if (reason == U32_MAX || !(reason & B67_AC_IRQS))
+	if (reason == U32_MAX || !(reason & b67_ac_irqs(wl->ac_dev)))
 		return IRQ_NONE;
 	b67_write32(wl, B67_MMIO_GEN_IRQ_MASK, 0);
 	return IRQ_WAKE_THREAD;
@@ -324,7 +362,7 @@ static irqreturn_t b67_ac_irq_thread(int irq, void *data)
 	unsigned int f;
 	u32 reason, st;
 
-	reason = b67_read32(wl, B67_MMIO_GEN_IRQ_REASON) & B67_AC_IRQS;
+	reason = b67_read32(wl, B67_MMIO_GEN_IRQ_REASON) & b67_ac_irqs(m);
 	if (reason & B67_AC_IRQ_DMA) {
 		for (f = 0; f < B67_LMAC_RX_FIFOS_MAX; f++) {
 			if (!(B67_AC_RX_FIFO_IRQS & BIT(f)))
@@ -347,13 +385,15 @@ static irqreturn_t b67_ac_irq_thread(int irq, void *data)
 	if (reason & B67_IRQ_TX_OK)
 		b67_ac_dma_txstatus(m->dma);
 	mutex_unlock(&m->service);
-	if (reason & B67_IRQ_TBTT_INDI) {
+	if (reason & (B67_IRQ_TBTT_INDI | B67_IRQ_DTIM_TBTT)) {
 		WRITE_ONCE(m->tbtts, m->tbtts + 1);
+		if (READ_ONCE(m->mbss_on))
+			wiphy_delayed_work_queue(wl->hw->wiphy, &m->beacon, 0);
 		if (!skb_queue_empty(&m->group))
 			wiphy_work_queue(wl->hw->wiphy, &m->group_work);
 	}
 	if (READ_ONCE(m->irq_on))
-		b67_write32(wl, B67_MMIO_GEN_IRQ_MASK, B67_AC_IRQS);
+		b67_write32(wl, B67_MMIO_GEN_IRQ_MASK, b67_ac_irqs(m));
 	return IRQ_HANDLED;
 }
 
@@ -399,8 +439,7 @@ static void b67_ac_radar_check(struct b67_wl *wl)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
 
-	b67_ac_radar_poll_on(m->radar, m->up && m->vif &&
-			     m->vif->type == NL80211_IFTYPE_AP &&
+	b67_ac_radar_poll_on(m->radar, m->up && m->vifs[0] &&
 			     !(wl->hw->conf.flags & IEEE80211_CONF_OFFCHANNEL) &&
 			     b67_phy_ac_radar_known(wl->ac.chanspec));
 }
@@ -552,7 +591,8 @@ static void b67_ac_down(struct b67_wl *wl)
 		return;
 	m->up = false;
 	/* A stop of the AP meanwhile is missed. A restart tells of a running one */
-	m->ap = NULL;
+	memset(m->aps, 0, sizeof(m->aps));
+	WRITE_ONCE(m->mbss_on, false);
 	/* A sender on another CPU may have seen m->up, as ath10k_drain_tx() */
 	synchronize_net();
 	b67_ac_radar_check(wl);
@@ -661,7 +701,7 @@ static bool b67_ac_tx_watch(struct b67_wl *wl)
 	static DEFINE_RATELIMIT_STATE(rs, 60 * HZ, 3);
 	struct b67_ac_dev *m = wl->ac_dev;
 	/* The wait for a beacon is well under B67_AC_STALL_TICKS */
-	const bool beacons = m->ap && m->ap->bss_conf.beacon_int <= 1000;
+	const bool beacons = m->aps[0] && m->aps[0]->bss_conf.beacon_int <= 1000;
 	unsigned int asleep = 0;
 	struct b67_ac_stall s;
 
@@ -771,19 +811,26 @@ static void b67_ac_beacon_work(struct wiphy *wiphy, struct wiphy_work *work)
 	struct b67_wl *wl = hw->priv;
 	unsigned int tbtts = READ_ONCE(m->tbtts);
 
-	if (!m->up || !m->ap)
+	if (!m->up || !m->aps[0])
 		return;
-	if (!m->ap->bss_conf.csa_active) {
-		if (b67_ac_beacon_update(wl, m->ap))
+	if (m->mbss_on) {
+		/* Once, in the time before a TBTT: also set_tim comes here */
+		if (m->mbss_tbtt != tbtts)
+			b67_ac_mbss_beacons(wl, m->aps);
+		m->mbss_tbtt = tbtts;
+		return;
+	}
+	if (!m->aps[0]->bss_conf.csa_active) {
+		if (b67_ac_beacon_update(wl, m->aps[0]))
 			return;
 	} else if (m->csa_tbtt != tbtts) {
 		/* Each update counts down: one per beacon, also with set_tim */
 		m->csa_tbtt = tbtts;
-		if (ieee80211_beacon_cntdwn_is_complete(m->ap, 0)) {
-			ieee80211_csa_finish(m->ap, 0);
+		if (ieee80211_beacon_cntdwn_is_complete(m->aps[0], 0)) {
+			ieee80211_csa_finish(m->aps[0], 0);
 			return;
 		}
-		b67_ac_beacon_update(wl, m->ap);
+		b67_ac_beacon_update(wl, m->aps[0]);
 	}
 	wiphy_delayed_work_queue(wiphy, &m->beacon,
 				 msecs_to_jiffies(B67_AC_BEACON_MS));
@@ -817,14 +864,16 @@ static void b67_ac_group_work(struct wiphy *wiphy, struct wiphy_work *work)
 
 /*
  * The own address, for which the microcode acknowledges. Not in a CAC, an AP
- * without beacons on a radar channel: nothing may go out there.
+ * without beacons on a radar channel: nothing may go out there. A second AP's
+ * has no row (b67_ac_mbss_add()).
  */
 static void b67_ac_self_write(struct b67_wl *wl)
 {
-	struct ieee80211_vif *vif = wl->ac_dev->vif;
+	struct b67_ac_dev *m = wl->ac_dev;
+	struct ieee80211_vif *vif = m->vifs[0] ? m->vifs[0] : m->mgd;
 
 	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
-	    vif->type == NL80211_IFTYPE_AP && !wl->ac_dev->ap &&
+	    m->vifs[0] && !m->aps[0] &&
 	    cfg80211_chandef_dfs_required(wl->hw->wiphy, &wl->hw->conf.chandef,
 					  NL80211_IFTYPE_AP) > 0)
 		b67_amt_write(wl, B67_AMT_SELF, NULL, 0);
@@ -863,7 +912,8 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 		wl->ac_dev->cal_160 = false;
 		/* The init clears the interrupt mask */
 		if (READ_ONCE(wl->ac_dev->irq_on))
-			b67_write32(wl, B67_MMIO_GEN_IRQ_MASK, B67_AC_IRQS);
+			b67_write32(wl, B67_MMIO_GEN_IRQ_MASK,
+				    b67_ac_irqs(wl->ac_dev));
 	}
 	if (!err && b67_phy_ac_160(chanspec))
 		err = b67_phy_ac_idle_tssi_160(wl);
@@ -872,7 +922,8 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 		b67_phy_ac_set_power(wl, wl->hw->conf.power_level);
 		b67_ac_beacon_chan(wl);
 	}
-	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && wl->ac_dev->vif)
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
+	    (wl->ac_dev->vifs[0] || wl->ac_dev->mgd))
 		b67_ac_self_write(wl);
 	b67_lmac_resume(wl);
 	return err;
@@ -1037,7 +1088,9 @@ static int b67_ac_op_start(struct ieee80211_hw *hw)
 		if (i == B67_AC_UP_TRIES) {
 			wl->mac_held = false;
 			/* mac80211 closes them without telling the driver */
-			wl->ac_dev->vif = NULL;
+			wl->ac_dev->mgd = NULL;
+			memset(wl->ac_dev->vifs, 0,
+			       sizeof(wl->ac_dev->vifs));
 			return err;
 		}
 		msleep(1000);
@@ -1069,7 +1122,9 @@ static void b67_ac_op_stop(struct ieee80211_hw *hw, bool suspend)
 
 /*
  * One station or access point, its address the one the microcode
- * acknowledges for
+ * acknowledges for. With ac_mbss a second access point: the firmware refuses
+ * an address that differs in more than the low bits. mac80211 checks addr_mask
+ * only when an address changes, so here it is checked for each interface.
  */
 static int b67_ac_op_add_interface(struct ieee80211_hw *hw,
 				   struct ieee80211_vif *vif)
@@ -1079,11 +1134,25 @@ static int b67_ac_op_add_interface(struct ieee80211_hw *hw,
 
 	if (vif->type == NL80211_IFTYPE_MONITOR)
 		return 0;
-	/* A restart adds the same one again */
-	if ((vif->type != NL80211_IFTYPE_STATION &&
-	     vif->type != NL80211_IFTYPE_AP) || (m->vif && m->vif != vif))
+	/* A restart adds the same ones again */
+	if (vif->type == NL80211_IFTYPE_STATION) {
+		if (m->vifs[0] || (m->mgd && m->mgd != vif))
+			return -EOPNOTSUPP;
+		m->mgd = vif;
+	} else if (vif->type != NL80211_IFTYPE_AP || m->mgd) {
 		return -EOPNOTSUPP;
-	m->vif = vif;
+	} else if (!m->vifs[0] || m->vifs[0] == vif) {
+		m->vifs[0] = vif;
+	} else if (modparam_ac_mbss && (!m->vifs[1] || m->vifs[1] == vif)) {
+		if (!ether_addr_equal_masked(vif->addr, m->vifs[0]->addr,
+					     b67_ac_addr_mask)) {
+			dev_err(&wl->core->dev, "no second BSS: its address may differ from the first one's in the low 3 bits only\n");
+			return -EINVAL;
+		}
+		m->vifs[1] = vif;
+	} else {
+		return -EOPNOTSUPP;
+	}
 	if (m->up)
 		b67_ac_self_write(wl);
 	b67_ac_radar_check(wl);
@@ -1096,14 +1165,29 @@ static void b67_ac_op_remove_interface(struct ieee80211_hw *hw,
 	struct b67_wl *wl = hw->priv;
 	struct b67_ac_dev *m = wl->ac_dev;
 
-	if (vif != m->vif)
+	if (vif == m->mgd) {
+		m->mgd = NULL;
+	} else if (vif == m->vifs[0]) {
+		m->vifs[0] = m->vifs[1];
+		m->vifs[1] = NULL;
+	} else if (vif == m->vifs[1]) {
+		m->vifs[1] = NULL;
+	} else {
 		return;
-	m->vif = NULL;
+	}
 	b67_ac_radar_check(wl);
-	if (m->up) {
+	if (m->up && m->vifs[0]) {
+		b67_ac_self_write(wl);
+	} else if (m->up) {
 		b67_amt_write(wl, B67_AMT_SELF, NULL, 0);
 		b67_amt_write(wl, B67_AMT_BSSID, NULL, 0);
 	}
+}
+
+static bool b67_ac_csa(const struct b67_ac_dev *m)
+{
+	return (m->aps[0] && m->aps[0]->bss_conf.csa_active) ||
+	       (m->aps[1] && m->aps[1]->bss_conf.csa_active);
 }
 
 /*
@@ -1130,14 +1214,12 @@ static int b67_ac_config_chan(struct b67_wl *wl,
 		return chanspec;
 	if (!b67_phy_ac_chanspec_known(chanspec))
 		return -EINVAL;
-	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->ap)
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->aps[0])
 		tx_ok = true;
 	/* An AP there would need a radar detector of both halves */
-	if (b67_phy_ac_160(chanspec) && m->vif &&
-	    m->vif->type == NL80211_IFTYPE_AP)
+	if (b67_phy_ac_160(chanspec) && m->vifs[0])
 		return -EINVAL;
-	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->vif &&
-	    m->vif->type == NL80211_IFTYPE_AP &&
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->vifs[0] &&
 	    !(wl->hw->conf.flags & IEEE80211_CONF_OFFCHANNEL) &&
 	    cfg80211_chandef_dfs_required(wl->hw->wiphy, def,
 					  NL80211_IFTYPE_AP) > 0 &&
@@ -1148,7 +1230,7 @@ static int b67_ac_config_chan(struct b67_wl *wl,
 	}
 	if (m->up && chanspec != wl->chanspec) {
 		/* The template is still the old channel's: b67_ac_ap_changed() */
-		if (m->ap && m->ap->bss_conf.csa_active)
+		if (b67_ac_csa(m))
 			b67_ac_bss_stop(wl);
 		err = b67_ac_set_chanspec(wl, chanspec);
 	}
@@ -1191,8 +1273,12 @@ static int b67_ac_op_conf_tx(struct ieee80211_hw *hw,
 		[IEEE80211_AC_BK] = B67_QOS_BACKGROUND,
 	};
 	struct b67_wl *wl = hw->priv;
-	int err = b67_lmac_suspend(wl);
+	int err;
 
+	/* The microcode has one set of them, the first BSS's */
+	if (vif == wl->ac_dev->vifs[1])
+		return 0;
+	err = b67_lmac_suspend(wl);
 	if (err)
 		return err;
 	b67_qos_ac_upload(wl, params, shm[ac], B67_AC_RNG);
@@ -1200,28 +1286,132 @@ static int b67_ac_op_conf_tx(struct ieee80211_hw *hw,
 	return 0;
 }
 
+/*
+ * Whether an AP can be in addition to the one that is on, as
+ * b67_mbss_refusal(). cfg80211 has refused another beacon interval before.
+ */
+static int b67_ac_op_start_ap(struct ieee80211_hw *hw,
+			      struct ieee80211_vif *vif,
+			      struct ieee80211_bss_conf *conf)
+{
+	struct b67_wl *wl = hw->priv;
+	struct ieee80211_vif *other = wl->ac_dev->aps[0];
+
+	if (other == vif)
+		other = wl->ac_dev->aps[1];
+	if (!other)
+		return 0;
+	/* B67_SHM_SH_DTIMPER holds one for all */
+	if (conf->dtim_period != other->bss_conf.dtim_period) {
+		dev_err(&wl->core->dev, "no second BSS: its DTIM period %u is not the first one's, %u\n",
+			conf->dtim_period, other->bss_conf.dtim_period);
+		return -EINVAL;
+	}
+	return 0;
+}
+
+/* @vif's beacon goes on or off */
+static void b67_ac_ap_list(struct b67_ac_dev *m, struct ieee80211_vif *vif,
+			   bool on)
+{
+	if (on && (!m->aps[0] || m->aps[0] == vif)) {
+		m->aps[0] = vif;
+	} else if (on) {
+		m->aps[1] = vif;
+	} else if (m->aps[0] == vif) {
+		m->aps[0] = m->aps[1];
+		m->aps[1] = NULL;
+	} else if (m->aps[1] == vif) {
+		m->aps[1] = NULL;
+	}
+}
+
+static void b67_ac_mbss_irqs(struct b67_wl *wl, bool on)
+{
+	struct b67_ac_dev *m = wl->ac_dev;
+
+	WRITE_ONCE(m->mbss_on, on);
+	if (READ_ONCE(m->irq_on))
+		b67_write32(wl, B67_MMIO_GEN_IRQ_MASK, b67_ac_irqs(m));
+}
+
+/*
+ * With ac_mbss, after b67_ac_ap_list(): the mode is on from the first BSS's
+ * start to the last one's stop, as the firmware does not change it under a
+ * running BSS. A second BSS's beacon comes with the next interrupt. What is
+ * common to both, as the TSF, is written for the first one only.
+ */
+static int b67_ac_mbss_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
+			       const struct ieee80211_bss_conf *conf)
+{
+	struct b67_ac_dev *m = wl->ac_dev;
+	int err;
+
+	if (!conf->enable_beacon) {
+		if (m->aps[0])
+			return b67_ac_mbss_del(wl, vif);
+		b67_ac_bss_stop(wl);
+		ieee80211_purge_tx_queue(wl->hw, &m->group);
+		if (!m->mbss_on)
+			return 0;
+		b67_ac_mbss_irqs(wl, false);
+		return b67_ac_mbss_stop(wl, &m->mbss);
+	}
+	if (!m->mbss_on) {
+		err = b67_ac_mbss_start(wl, &m->mbss);
+		if (err)
+			return err;
+		b67_ac_mbss_irqs(wl, true);
+	}
+	err = b67_ac_mbss_add(wl, vif, m->aps[1]);
+	if (err || m->aps[1])
+		return err;
+	m->mbss_tbtt = READ_ONCE(m->tbtts);
+	b67_ac_mbss_beacons(wl, m->aps);
+	b67_ac_bss_start(wl, conf);
+	return 0;
+}
+
 static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 			      struct ieee80211_bss_conf *conf, u64 changed)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
+	int err;
 
 	if (changed & BSS_CHANGED_BEACON_ENABLED) {
-		m->ap = conf->enable_beacon ? vif : NULL;
+		b67_ac_ap_list(m, vif, conf->enable_beacon);
 		/*
 		 * After a CAC: the channel's calibration, as the firmware
 		 * makes it after the 402 radar polls of its CAC (efw-sweep
 		 * 09 and 10, efw-sweep-dfs20 01)
 		 */
-		if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->ap && m->cal_due)
+		if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->aps[0] &&
+		    m->cal_due)
 			b67_ac_calibrate(wl);
 		if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS))
 			b67_ac_self_write(wl);
-		if (m->ap) {
+		if (modparam_ac_mbss) {
+			err = b67_ac_mbss_changed(wl, vif, conf);
+			if (err)
+				dev_err(&wl->core->dev, "BSS at place %u: beacon not %s (%d)\n",
+					b67_ac_place(vif),
+					conf->enable_beacon ? "on" : "off", err);
+		} else if (m->aps[0]) {
 			b67_ac_beacon_work(wl->hw->wiphy, &m->beacon.work);
 			b67_ac_bss_start(wl, conf);
 		} else {
 			b67_ac_bss_stop(wl);
 			ieee80211_purge_tx_queue(wl->hw, &m->group);
+		}
+	} else if (changed & BSS_CHANGED_BEACON && m->mbss_on) {
+		/*
+		 * The next interrupt brings it. But after a channel switch the
+		 * beacons are off, until all BSSes have the new channel's
+		 */
+		if (!b67_ac_csa(m) &&
+		    !(b67_read32(wl, B67_MMIO_MACCTL) & B67_MACCTL_AP)) {
+			b67_ac_mbss_beacons(wl, m->aps);
+			b67_maskset32(wl, B67_MMIO_MACCTL, ~0, B67_MACCTL_AP);
 		}
 	} else if (changed & BSS_CHANGED_BEACON) {
 		b67_ac_beacon_work(wl->hw->wiphy, &m->beacon.work);
@@ -1299,7 +1489,7 @@ static void b67_ac_txbf_next(void *data, struct ieee80211_sta *sta)
 	struct b67_wl *wl = data;
 
 	if (((struct b67_ac_sta *)sta->drv_priv)->authorized)
-		b67_ac_txbf_link(wl, wl->ac_dev->vif, sta);
+		b67_ac_txbf_link(wl, wl->ac_dev->vifs[0], sta);
 }
 
 /*
@@ -1603,6 +1793,7 @@ static const struct ieee80211_ops b67_ac_ops = {
 	.reconfig_complete	= b67_ac_op_reconfig_complete,
 	.add_interface		= b67_ac_op_add_interface,
 	.remove_interface	= b67_ac_op_remove_interface,
+	.start_ap		= b67_ac_op_start_ap,
 	.config			= b67_ac_op_config,
 	.bss_info_changed	= b67_ac_op_bss_info_changed,
 	.configure_filter	= b67_ac_op_configure_filter,
@@ -2000,8 +2191,13 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	err = b67_ac_pick_band(wl);
 	if (err)
 		goto err_fw;
-	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
-	    !b67_chanspec_2g(wl->chanspec)) {
+	if (modparam_ac_mbss) {
+		hw->wiphy->iface_combinations = &b67_ac_mbss_comb;
+		hw->wiphy->n_iface_combinations = 1;
+		/* As rt2x00dev.c */
+		hw->wiphy->addr_mask[ETH_ALEN - 1] = B67_AC_PLACES - 1;
+	} else if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
+		   !b67_chanspec_2g(wl->chanspec)) {
 		wl->ac_dev->radar = b67_ac_radar_alloc(wl);
 		if (!wl->ac_dev->radar) {
 			err = -ENOMEM;

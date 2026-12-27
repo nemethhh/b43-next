@@ -156,8 +156,8 @@ static void b67_bssid_write(struct b67_wl *wl, const u8 *bssid)
 }
 
 /* The table of the SSIDs, by the BSS index */
-static void b67_write_ssid(struct b67_wl *wl, u8 idx, const u8 *ssid,
-			   unsigned int len)
+void b67_write_ssid(struct b67_wl *wl, u8 idx, const u8 *ssid,
+		    unsigned int len)
 {
 	u16 index = idx * B67_SRCHM_STRIDE;
 	u8 buf[IEEE80211_MAX_SSID_LEN] = { };
@@ -798,7 +798,7 @@ void b67_tpl_write(struct b67_wl *wl, u16 offset, const u8 *buf,
 		b67_write32(wl, B67_MMIO_RAM_DATA, get_unaligned_le32(&buf[i]));
 }
 
-static void b67_ssid_len(struct b67_wl *wl, u8 idx, u8 mask, u8 set)
+void b67_ssid_len(struct b67_wl *wl, u8 idx, u8 mask, u8 set)
 {
 	u16 offset = B67_SHM_SH_SSIDLEN(idx);
 	unsigned int shift = offset & 1 ? 8 : 0;

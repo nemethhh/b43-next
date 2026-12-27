@@ -12,6 +12,8 @@
 
 #include "ac_beacon.h"
 #include "b67.h"
+#include "beacon.h"
+#include "lmac.h"
 #include "main.h"
 #include "xmit.h"
 
@@ -39,6 +41,32 @@
 #define B67_AC_BTSFOFF_2G	0x0183
 #define B67_AC_HOSTF5_PROBE_REQ	0x8000	/* The microcode keeps them */
 
+/*
+ * The microcode's mode for several BSSes, read in a trace of the firmware with
+ * two of them. idx is the BSS's place: 0, 1, 2 and 7 were seen. The templates
+ * are at B67_AC_TPL(idx), one for each BSS.
+ */
+#define B67_AC_HOSTF1_MBSS	0x0004
+#define B67_AC_SH_MBSS_LEN(idx)	(0x0160 + 2 * (idx))
+/*
+ * The time the microcode tries to answer a probe request, in us: b43's
+ * PRMAXTIME, brcmsmac's M_PRS_MAXTIME. 0 is no limit, 1 is too short for any
+ */
+#define B67_AC_SH_PRMAXTIME	0x0074
+#define B67_AC_SH_BSS_ADDR	0x0308	/* Three halfwords, 0 with one BSS */
+#define B67_AC_SH_N_BSS		0x030e
+#define B67_AC_SH_BSS_MASK	0x0314	/* 7 */
+#define B67_AC_SH_UNK_31A	0x031a	/* 5000 */
+#define B67_AC_SH_N_BSS2	0x0320	/* The same number */
+#define B67_AC_SH_GROUP		0x0322	/* A bit a BSS with group frames */
+#define B67_AC_SH_TPL_END	0x0324	/* 0x1600 */
+#define B67_AC_SH_COOKIE(idx)	(0x0348 + 2 * (idx))
+#define B67_AC_COOKIE_NONE	0xffff
+#define B67_AC_SH_SSIDLEN(idx)	(0x0368 + (idx))	/* A byte, 0: no BSS */
+#define B67_AC_SSIDLEN_HIDDEN	0x80	/* From rev 130 (beacon.c) */
+#define B67_AC_MMIO_PRETBTT	0x0612
+#define B67_AC_PRETBTT_US	5000
+
 /* A template that the microcode does not need, or -1 */
 static int b67_ac_tpl_find(struct b67_wl *wl)
 {
@@ -49,33 +77,47 @@ static int b67_ac_tpl_find(struct b67_wl *wl)
 	return cmd & B67_AC_MACCMD_TPL(1) ? -1 : 1;
 }
 
+/* mac80211's beacon of now, in whole words, and the header of its template */
+static struct sk_buff *b67_ac_beacon_get(struct b67_wl *wl,
+					 struct ieee80211_vif *vif, u8 *hdr,
+					 u16 *tim, unsigned int *len)
+{
+	struct sk_buff *skb;
+	u16 tim_len;
+
+	skb = ieee80211_beacon_get_tim(wl->hw, vif, tim, &tim_len, 0);
+	if (!skb)
+		return NULL;
+	*len = skb->len;
+	if (*len > B67_AC_TPL_SIZE - B67_AC_TPL_HDR) {
+		dev_warn_once(&wl->core->dev, "a beacon of %u bytes\n", *len);
+		dev_kfree_skb(skb);
+		return NULL;
+	}
+	/* It frees the skb when it fails */
+	if (skb_padto(skb, ALIGN(*len, sizeof(u32))))
+		return NULL;
+	put_unaligned_le32(b67_plcp_legacy(*len + FCS_LEN,
+					   b67_chanspec_2g(wl->chanspec) ?
+					   B67_CCK_RATE_1MB : B67_OFDM_RATE_6MB),
+			   hdr);
+	return skb;
+}
+
 /* mac80211's beacon of now to a template: false, if none is free */
 bool b67_ac_beacon_update(struct b67_wl *wl, struct ieee80211_vif *vif)
 {
 	u8 hdr[B67_AC_TPL_HDR] = {};
 	int tpl = b67_ac_tpl_find(wl);
 	struct sk_buff *skb;
-	u16 tim, tim_len;
 	unsigned int len;
+	u16 tim;
 
 	if (tpl < 0)
 		return false;
-	skb = ieee80211_beacon_get_tim(wl->hw, vif, &tim, &tim_len, 0);
+	skb = b67_ac_beacon_get(wl, vif, hdr, &tim, &len);
 	if (!skb)
 		return true;
-	len = skb->len;
-	if (len > B67_AC_TPL_SIZE - B67_AC_TPL_HDR) {
-		dev_warn_once(&wl->core->dev, "a beacon of %u bytes\n", len);
-		dev_kfree_skb(skb);
-		return true;
-	}
-	/* Whole words. It frees the skb when it fails */
-	if (skb_padto(skb, ALIGN(len, sizeof(u32))))
-		return true;
-	put_unaligned_le32(b67_plcp_legacy(len + FCS_LEN,
-					   b67_chanspec_2g(wl->chanspec) ?
-					   B67_CCK_RATE_1MB : B67_OFDM_RATE_6MB),
-			   hdr);
 	b67_tpl_write(wl, B67_AC_TPL(tpl), hdr, sizeof(hdr));
 	b67_tpl_write(wl, B67_AC_TPL(tpl) + sizeof(hdr), skb->data, len);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_TIMBPOS,
@@ -126,4 +168,160 @@ void b67_ac_bss_start(struct b67_wl *wl, const struct ieee80211_bss_conf *conf)
 void b67_ac_bss_stop(struct b67_wl *wl)
 {
 	b67_maskset32(wl, B67_MMIO_MACCTL, ~B67_MACCTL_AP, 0);
+}
+
+/*
+ * Into the mode, before the first BSS's beacon. The order of the cells is the
+ * firmware's. hostapd answers the probe requests, as without the mode. But in
+ * the mode the microcode tries it too, without end, with the templates from
+ * B67_AC_SH_TPL_END on, which are not written: so no time for it.
+ */
+int b67_ac_mbss_start(struct b67_wl *wl, struct b67_ac_mbss *m)
+{
+	unsigned int i;
+	int err;
+
+	err = b67_lmac_suspend(wl);
+	if (err)
+		return err;
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_UNK_31A,
+			B67_AC_PRETBTT_US);
+	for (i = 0; i < B67_AC_PLACES; i += 2)
+		b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_SSIDLEN(i), 0);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_TPL_END,
+			B67_AC_TPL(B67_AC_PLACES));
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_BSS_MASK,
+			B67_AC_PLACES - 1);
+	for (i = 0; i < ETH_ALEN; i += 2)
+		b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_BSS_ADDR + i, 0);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_GROUP, 0);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_PRMAXTIME, 1);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF1,
+			b67_shm_read16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF1) |
+			B67_AC_HOSTF1_MBSS);
+	m->pretbtt = b67_read16(wl, B67_AC_MMIO_PRETBTT);
+	m->pretbtt_shm = b67_shm_read16(wl, B67_SHM_SHARED, B67_SHM_SH_PRETBTT);
+	b67_write16(wl, B67_AC_MMIO_PRETBTT, B67_AC_PRETBTT_US);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_PRETBTT,
+			B67_AC_PRETBTT_US);
+	b67_lmac_resume(wl);
+	return 0;
+}
+
+/*
+ * Out of the mode, with no beacon on: a station can come next. The firmware
+ * leaves it only with an init.
+ */
+int b67_ac_mbss_stop(struct b67_wl *wl, const struct b67_ac_mbss *m)
+{
+	int err;
+
+	err = b67_lmac_suspend(wl);
+	if (err)
+		return err;
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF1,
+			b67_shm_read16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF1) &
+			~B67_AC_HOSTF1_MBSS);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_PRMAXTIME, 0);
+	b67_write16(wl, B67_AC_MMIO_PRETBTT, m->pretbtt);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_PRETBTT, m->pretbtt_shm);
+	b67_lmac_resume(wl);
+	return 0;
+}
+
+/*
+ * A BSS's name, before b67_ac_mbss_beacons() has its beacon. The other BSS's
+ * beacon stays on. With @two the address that both have but for the place: the
+ * firmware gives the second BSS no row of the address match table, so this is
+ * probably how the microcode knows the frames for it.
+ */
+int b67_ac_mbss_add(struct b67_wl *wl, const struct ieee80211_vif *vif,
+		    bool two)
+{
+	const unsigned int idx = b67_ac_place(vif);
+	u8 addr[ETH_ALEN];
+	int err;
+
+	err = b67_lmac_suspend(wl);
+	if (err)
+		return err;
+	b67_write_ssid(wl, idx, vif->cfg.ssid, vif->cfg.ssid_len);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_COOKIE(idx),
+			B67_AC_COOKIE_NONE);
+	if (two) {
+		ether_addr_copy(addr, vif->addr);
+		addr[ETH_ALEN - 1] -= idx;
+		b67_write_addr(wl, B67_AC_SH_BSS_ADDR, addr);
+	}
+	b67_lmac_resume(wl);
+	return 0;
+}
+
+/* One of two BSSes stops: the firmware leaves the other one's cells */
+int b67_ac_mbss_del(struct b67_wl *wl, const struct ieee80211_vif *vif)
+{
+	int err;
+
+	err = b67_lmac_suspend(wl);
+	if (err)
+		return err;
+	b67_ssid_len(wl, b67_ac_place(vif), 0, 0);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_N_BSS, 1);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_N_BSS2, 1);
+	b67_lmac_resume(wl);
+	return 0;
+}
+
+/*
+ * The beacons of all BSSes, in the time from the interrupt before the TBTT to
+ * the TBTT: each BSS has one template only. The microcode adds the length of
+ * the name to its one TIM position. The firmware writes the number of BSSes
+ * before each TBTT.
+ */
+void b67_ac_mbss_beacons(struct b67_wl *wl, struct ieee80211_vif *const *aps)
+{
+	const unsigned int ies = offsetof(struct ieee80211_mgmt,
+					  u.beacon.variable);
+	u8 hdr[B67_AC_TPL_HDR] = {};
+	const struct element *ssid;
+	unsigned int i, idx, len;
+	u16 tim, pos, first = 0;
+	struct sk_buff *skb;
+	u8 ssid_len;
+
+	for (i = 0; i < B67_AC_BSSES && aps[i]; i++) {
+		/* The last one before a channel switch stays */
+		if (aps[i]->bss_conf.csa_active &&
+		    ieee80211_beacon_cntdwn_is_complete(aps[i], 0)) {
+			ieee80211_csa_finish(aps[i], 0);
+			continue;
+		}
+		skb = b67_ac_beacon_get(wl, aps[i], hdr, &tim, &len);
+		if (!skb)
+			return;
+		ssid = cfg80211_find_elem(WLAN_EID_SSID, skb->data + ies,
+					  len - ies);
+		ssid_len = ssid ? ssid->datalen : 0;
+		pos = sizeof(hdr) + tim - ssid_len;
+		if (first && pos != first) {
+			dev_err_ratelimited(&wl->core->dev, "second beacon: TIM at %u less the name, not at %u\n",
+					    pos, first);
+			dev_kfree_skb(skb);
+			return;
+		}
+		first = pos;
+		if (!ssid || !memchr_inv(ssid->data, 0, ssid->datalen))
+			ssid_len |= B67_AC_SSIDLEN_HIDDEN;
+		idx = b67_ac_place(aps[i]);
+		b67_tpl_write(wl, B67_AC_TPL(idx), hdr, sizeof(hdr));
+		b67_tpl_write(wl, B67_AC_TPL(idx) + sizeof(hdr), skb->data,
+			      len);
+		b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_MBSS_LEN(idx),
+				sizeof(hdr) + len);
+		b67_ssid_len(wl, idx, 0, ssid_len);
+		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_TIMBPOS, pos);
+		dev_kfree_skb(skb);
+	}
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_N_BSS, i);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_N_BSS2, i);
 }
