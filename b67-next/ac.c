@@ -1021,7 +1021,8 @@ static void b67_ac_beacon_work(struct wiphy *wiphy, struct wiphy_work *work)
 
 /*
  * The own address, for which the microcode acknowledges. Not in a CAC: nothing
- * may go out there. A second AP's has no row (b67_ac_mbss_add()).
+ * may go out there. A second AP's and a station's beside an AP have no row
+ * (b67_ac_mbss_addr()).
  */
 static void b67_ac_self_write(struct b67_wl *wl)
 {
@@ -1380,7 +1381,7 @@ static void b67_ac_op_remove_interface(struct ieee80211_hw *hw,
 		return;
 	}
 	b67_ac_radar_check(wl);
-	if (m->up && m->vifs[0]) {
+	if (m->up && (m->vifs[0] || m->mgd)) {
 		b67_ac_self_write(wl);
 	} else if (m->up) {
 		b67_amt_write(wl, B67_AMT_SELF, NULL, 0);
@@ -1591,7 +1592,7 @@ static int b67_ac_mbss_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 			return err;
 		b67_ac_mbss_irqs(wl, true);
 	}
-	err = b67_ac_mbss_add(wl, vif, m->aps[1]);
+	err = b67_ac_mbss_add(wl, vif, m->aps[1] || m->mgd);
 	if (err || m->aps[1])
 		return err;
 	m->mbss_tbtt = READ_ONCE(m->tbtts);

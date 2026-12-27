@@ -244,16 +244,27 @@ int b67_ac_mbss_stop(struct b67_wl *wl, const struct b67_ac_mbss *m)
 }
 
 /*
+ * The address that two interfaces have but for the place. In the mode the
+ * microcode acknowledges by it for the one without a row of the address match
+ * table: a second BSS, as the firmware does, or a station (board test).
+ */
+void b67_ac_mbss_addr(struct b67_wl *wl, const struct ieee80211_vif *vif)
+{
+	u8 addr[ETH_ALEN];
+
+	ether_addr_copy(addr, vif->addr);
+	addr[ETH_ALEN - 1] -= b67_ac_place(vif);
+	b67_write_addr(wl, B67_AC_SH_BSS_ADDR, addr);
+}
+
+/*
  * A BSS's name, before b67_ac_mbss_beacons() has its beacon. The other BSS's
- * beacon stays on. With @two the address that both have but for the place: the
- * firmware gives the second BSS no row of the address match table, so this is
- * probably how the microcode knows the frames for it.
+ * beacon stays on. @two: another interface needs b67_ac_mbss_addr().
  */
 int b67_ac_mbss_add(struct b67_wl *wl, const struct ieee80211_vif *vif,
 		    bool two)
 {
 	const unsigned int idx = b67_ac_place(vif);
-	u8 addr[ETH_ALEN];
 	int err;
 
 	err = b67_lmac_suspend(wl);
@@ -262,11 +273,8 @@ int b67_ac_mbss_add(struct b67_wl *wl, const struct ieee80211_vif *vif,
 	b67_write_ssid(wl, idx, vif->cfg.ssid, vif->cfg.ssid_len);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_COOKIE(idx),
 			B67_AC_COOKIE_NONE);
-	if (two) {
-		ether_addr_copy(addr, vif->addr);
-		addr[ETH_ALEN - 1] -= idx;
-		b67_write_addr(wl, B67_AC_SH_BSS_ADDR, addr);
-	}
+	if (two)
+		b67_ac_mbss_addr(wl, vif);
 	b67_lmac_resume(wl);
 	return 0;
 }

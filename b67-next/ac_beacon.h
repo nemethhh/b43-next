@@ -35,6 +35,7 @@ void b67_ac_bss_start(struct b67_wl *wl,
 void b67_ac_bss_stop(struct b67_wl *wl);
 int b67_ac_mbss_start(struct b67_wl *wl, struct b67_ac_mbss *m);
 int b67_ac_mbss_stop(struct b67_wl *wl, const struct b67_ac_mbss *m);
+void b67_ac_mbss_addr(struct b67_wl *wl, const struct ieee80211_vif *vif);
 int b67_ac_mbss_add(struct b67_wl *wl, const struct ieee80211_vif *vif,
 		    bool two);
 int b67_ac_mbss_del(struct b67_wl *wl, const struct ieee80211_vif *vif);
