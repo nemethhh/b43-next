@@ -101,7 +101,7 @@ struct b67_ac_dev {
 	struct debugfs_u32_array temp_file;
 	struct ieee80211_supported_band band_2g;
 	struct ieee80211_supported_band band_5g;
-	/* Of a station, as wl->mgd of the AX part. Not beside an AP yet */
+	/* Of a station, as wl->mgd of the AX part. Beside one AP at most */
 	struct ieee80211_vif *mgd;
 	/* The APs', without a gap */
 	struct ieee80211_vif *vifs[B67_AC_BSSES];
@@ -144,21 +144,35 @@ struct b67_ac_dev {
 	unsigned long beacon_rx;	/* The AP's last one, in jiffies */
 };
 
-/* As b67_combinations(), without the station interface */
 static const struct ieee80211_iface_limit b67_ac_mbss_limits[] = {
 	{ .max = B67_AC_BSSES, .types = BIT(NL80211_IFTYPE_AP) },
 };
 
-static const struct ieee80211_iface_combination b67_ac_mbss_comb = {
-	.limits = b67_ac_mbss_limits,
-	.n_limits = ARRAY_SIZE(b67_ac_mbss_limits),
-	.max_interfaces = B67_AC_BSSES,
-	.num_different_channels = 1,
-	.beacon_int_infra_match = true,
-	.radar_detect_widths = B67_AC_RADAR_WIDTHS,
+/* A repeater's */
+static const struct ieee80211_iface_limit b67_ac_apsta_limits[] = {
+	{ .max = 1, .types = BIT(NL80211_IFTYPE_AP) },
+	{ .max = 1, .types = BIT(NL80211_IFTYPE_STATION) },
 };
 
-/* What the addresses of two APs have in common */
+/* On one channel, as if_comb[] in ath9k and in mt76's mt7603 */
+static const struct ieee80211_iface_combination b67_ac_mbss_comb[] = {
+	{
+		.limits = b67_ac_mbss_limits,
+		.n_limits = ARRAY_SIZE(b67_ac_mbss_limits),
+		.max_interfaces = B67_AC_BSSES,
+		.num_different_channels = 1,
+		.beacon_int_infra_match = true,
+		.radar_detect_widths = B67_AC_RADAR_WIDTHS,
+	}, {
+		/* No radar widths: OpenWrt starts an AP there without a CAC */
+		.limits = b67_ac_apsta_limits,
+		.n_limits = ARRAY_SIZE(b67_ac_apsta_limits),
+		.max_interfaces = 2,
+		.num_different_channels = 1,
+	},
+};
+
+/* What the addresses of two interfaces have in common */
 static const u8 b67_ac_addr_mask[ETH_ALEN] = {
 	0xff, 0xff, 0xff, 0xff, 0xff, (u8)~(B67_AC_PLACES - 1),
 };
@@ -191,7 +205,16 @@ MODULE_PARM_DESC(ac_txbf, "BCM4366c0: beamform to one VHT beamformee, if the VAS
 
 static bool modparam_ac_mbss;
 module_param_named(ac_mbss, modparam_ac_mbss, bool, 0444);
-MODULE_PARM_DESC(ac_mbss, "BCM4366c0: up to two access points on a radio, whose addresses differ in the low 3 bits only (default off)");
+MODULE_PARM_DESC(ac_mbss, "BCM4366c0: up to two access points on a radio, or one and a station, whose addresses differ in the low 3 bits only; no radar detection beside a station (default off)");
+
+/*
+ * 160 MHz only for one interface: b67_ac_tx_160() has the rules of an AP or of
+ * a station, not of both
+ */
+static bool b67_ac_may_160(void)
+{
+	return IS_ENABLED(CONFIG_B43_NEXT_B67_160) && !modparam_ac_mbss;
+}
 
 static bool b67_ac_20mhz(u16 chanspec)
 {
@@ -1327,37 +1350,45 @@ static void b67_ac_op_stop(struct ieee80211_hw *hw, bool suspend)
 
 /*
  * One station or access point, its address the one the microcode
- * acknowledges for. With ac_mbss a second access point: the firmware refuses
- * an address that differs in more than the low bits. mac80211 checks addr_mask
- * only when an address changes, so here it is checked for each interface.
+ * acknowledges for. With ac_mbss an access point and a second one or a
+ * station: the firmware refuses an address that differs in more than the low
+ * bits. mac80211 checks addr_mask only when an address changes, so here it is
+ * checked for each interface.
  */
 static int b67_ac_op_add_interface(struct ieee80211_hw *hw,
 				   struct ieee80211_vif *vif)
 {
 	struct b67_wl *wl = hw->priv;
 	struct b67_ac_dev *m = wl->ac_dev;
+	struct ieee80211_vif **slot, *other;
 
 	if (vif->type == NL80211_IFTYPE_MONITOR)
 		return 0;
-	/* A restart adds the same ones again */
 	if (vif->type == NL80211_IFTYPE_STATION) {
-		if (m->vifs[0] || (m->mgd && m->mgd != vif))
+		if (m->vifs[1])
 			return -EOPNOTSUPP;
-		m->mgd = vif;
-	} else if (vif->type != NL80211_IFTYPE_AP || m->mgd) {
+		slot = &m->mgd;
+		other = m->vifs[0];
+	} else if (vif->type != NL80211_IFTYPE_AP) {
 		return -EOPNOTSUPP;
 	} else if (!m->vifs[0] || m->vifs[0] == vif) {
-		m->vifs[0] = vif;
-	} else if (modparam_ac_mbss && (!m->vifs[1] || m->vifs[1] == vif)) {
-		if (!ether_addr_equal_masked(vif->addr, m->vifs[0]->addr,
-					     b67_ac_addr_mask)) {
-			dev_err(&wl->core->dev, "no second BSS: its address may differ from the first one's in the low 3 bits only\n");
-			return -EINVAL;
-		}
-		m->vifs[1] = vif;
+		slot = &m->vifs[0];
+		other = m->mgd;
 	} else {
-		return -EOPNOTSUPP;
+		if (m->mgd)
+			return -EOPNOTSUPP;
+		slot = &m->vifs[1];
+		other = m->vifs[0];
 	}
+	/* A restart adds the same ones again */
+	if ((*slot && *slot != vif) || (other && !modparam_ac_mbss))
+		return -EOPNOTSUPP;
+	if (other && !ether_addr_equal_masked(vif->addr, other->addr,
+					      b67_ac_addr_mask)) {
+		dev_err(&wl->core->dev, "no second interface: its address may differ from the first one's in the low 3 bits only\n");
+		return -EINVAL;
+	}
+	*slot = vif;
 	if (m->up)
 		b67_ac_self_write(wl);
 	b67_ac_radar_check(wl);
@@ -2079,8 +2110,7 @@ static void b67_ac_band_caps(struct b67_wl *wl,
 	 */
 	unsigned int nrx = hweight8(b67_phy_ac_rxcores(wl)) ? : 1;
 	unsigned int ntx = b67_phy_ac_txchains(wl);
-	const bool w160 = IS_ENABLED(CONFIG_B43_NEXT_B67_160) &&
-			  band->band == NL80211_BAND_5GHZ;
+	const bool w160 = b67_ac_may_160() && band->band == NL80211_BAND_5GHZ;
 
 	ht->ht_supported = true;
 	ht->cap = IEEE80211_HT_CAP_LDPC_CODING |
@@ -2141,7 +2171,7 @@ static u32 b67_ac_chan_flags(unsigned int chan)
 	u32 flags = 0;
 
 	/* Without the option, or of 114, whose upper half has no rows */
-	if (!IS_ENABLED(CONFIG_B43_NEXT_B67_160) || chan > c160 + 14 ||
+	if (!b67_ac_may_160() || chan > c160 + 14 ||
 	    !b67_ac_wide_known(c160, B67_CHANSPEC_BW_160))
 		flags |= IEEE80211_CHAN_NO_160MHZ;
 	if (!b67_ac_wide_known(chan - 2, B67_CHANSPEC_BW_40))
@@ -2434,8 +2464,9 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	if (err)
 		goto err_fw;
 	if (modparam_ac_mbss) {
-		hw->wiphy->iface_combinations = &b67_ac_mbss_comb;
-		hw->wiphy->n_iface_combinations = 1;
+		hw->wiphy->iface_combinations = b67_ac_mbss_comb;
+		hw->wiphy->n_iface_combinations =
+			ARRAY_SIZE(b67_ac_mbss_comb);
 		/* As rt2x00dev.c */
 		hw->wiphy->addr_mask[ETH_ALEN - 1] = B67_AC_PLACES - 1;
 	}
