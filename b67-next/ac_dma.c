@@ -895,6 +895,7 @@ static void b67_ac_txh_ampdu(struct b67_ac_txh *h,
 	const struct ieee80211_sta_vht_cap *vht = &sta->deflink.vht_cap;
 	const struct ieee80211_sta_ht_cap *ht = &sta->deflink.ht_cap;
 	unsigned int factor = ht->ampdu_factor;
+	u8 density;
 
 	if (vht->vht_supported)
 		factor = (vht->cap &
@@ -904,10 +905,11 @@ static void b67_ac_txh_ampdu(struct b67_ac_txh *h,
 	h->mac_ctl_hi &= cpu_to_le16(~B67_AC_TXC_SVHT);
 	h->mpdu_max = min(win, B67_AC_AMPDU_MPDUS);
 	h->mpdu_max_fb = h->mpdu_max;
+	/* With less than 4 us, long A-MPDUs of short frames underflow */
+	density = max_t(u8, ht->ampdu_density, IEEE80211_HT_MPDU_DENSITY_4);
 	h->ampdu_dur = cpu_to_le16(FIELD_PREP(B67_AC_AMPDU_DUR,
 					      B67_AC_AMPDU_DUR_MAX) |
-				   FIELD_PREP(B67_AC_AMPDU_DENSITY,
-					      ht->ampdu_density));
+				   FIELD_PREP(B67_AC_AMPDU_DENSITY, density));
 	h->ba_win = win - 1;
 	h->ampdu_len = IEEE80211_HT_MAX_AMPDU_FACTOR + factor;
 }
