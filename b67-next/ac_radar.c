@@ -338,9 +338,9 @@ static ssize_t b67_ac_radar_text(struct wiphy *wiphy, struct file *file,
 	unsigned int f, i;
 	size_t at;
 
-	at = scnprintf(buf, size, "poll %s, chanspec 0x%04x, polls %u, MAC not suspended %u, detected %u\n",
+	at = scnprintf(buf, size, "poll %s, chanspec 0x%04x, polls %u, MAC not suspended %u, detected %u, matching cut short %u\n",
 		       r->on ? "on" : "off", r->chanspec, r->polls,
-		       r->suspend_errs, r->detected);
+		       r->suspend_errs, r->detected, r->match.cut);
 	at += scnprintf(buf + at, size - at,
 			"last poll: P 0x250 %04x, 0x251 %04x, 0x252 %04x\n",
 			r->p250, r->last_count[0], r->last_count[1]);
@@ -436,6 +436,8 @@ struct b67_ac_radar *b67_ac_radar_alloc(struct b67_wl *wl)
 	r->match.min_width = 2;
 	r->match.need_pct = 60;
 	r->match.skip_frames = true;
+	/* 12 ms on the AP-344 at a client's join; less lost test bursts */
+	r->match.max_trains = 8000;
 	return r;
 }
 

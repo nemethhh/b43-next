@@ -89,6 +89,13 @@ struct b43_radar {
 	unsigned int need_pct;
 	/* Leave out the starts of Wi-Fi frames, see b43_radar_frame(). */
 	bool skip_frames;
+	/*
+	 * The trains that one call of the matcher tries at most, 0 for no
+	 * limit, those it has tried, and the calls that came to the limit.
+	 */
+	unsigned int max_trains;
+	unsigned int trains;
+	unsigned int cut;
 	/* One poll's entries of each FIFO, decoded. */
 	struct b43_radar_pulse fifo[2][B43_RADAR_FIFO_PULSES];
 	unsigned int nfifo[2];

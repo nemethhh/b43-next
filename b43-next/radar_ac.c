@@ -341,8 +341,17 @@ static bool b43_radar_train(const struct b43_radar *r,
 	return false;
 }
 
+/*
+ * Many like pulses make a call long: 128 of them in the history are up to 127
+ * trains for each new pulse and type.
+ */
+static bool b43_radar_cut(const struct b43_radar *r)
+{
+	return r->max_trains && r->trains >= r->max_trains;
+}
+
 /* Whether the newest pulse ends a train of type t. */
-static bool b43_radar_type_seen(const struct b43_radar *r,
+static bool b43_radar_type_seen(struct b43_radar *r,
 				const struct b43_radar_type *t)
 {
 	const struct b43_radar_pulse *p = b43_radar_hist(r, 0);
@@ -360,6 +369,9 @@ static bool b43_radar_type_seen(const struct b43_radar *r,
 			break;
 		if (pri < lo || !b43_radar_fits(r, t, p, q))
 			continue;
+		if (b43_radar_cut(r))
+			return false;
+		r->trains++;
 		if (b43_radar_train(r, t, pri))
 			return true;
 	}
@@ -456,6 +468,8 @@ b43_radar_add(struct b43_radar *r, const struct b43_radar_pulse *p)
 
 		if (r->region != B43_RADAR_ALL && t->region != r->region)
 			continue;
+		if (b43_radar_cut(r))
+			break;
 		if (b43_radar_type_seen(r, t))
 			return t;
 	}
@@ -506,6 +520,7 @@ const struct b43_radar_type *b43_radar_match(struct b43_radar *r)
 	bool have = false;
 
 	r->poll++;
+	r->trains = 0;
 	r->long_busy = r->nfifo[0] + r->nfifo[1] > B43_RADAR_LONG_BUSY;
 
 	/*
@@ -593,6 +608,8 @@ const struct b43_radar_type *b43_radar_match(struct b43_radar *r)
 
 	r->nfifo[0] = 0;
 	r->nfifo[1] = 0;
+	if (b43_radar_cut(r))
+		r->cut++;
 	if (seen)
 		r->n = 0;
 	return seen;
