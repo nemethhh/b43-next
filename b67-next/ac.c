@@ -489,6 +489,7 @@ static int b67_ac_up(struct b67_wl *wl)
 		goto fail;
 	wl->ac.chanspec = wl->chanspec;
 	b67_phy_ac_set_power(wl, wl->hw->conf.power_level);
+	b67_phy_ac_tpc_start_target(wl);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_AGING_THRSH,
 			B67_AC_AGING_THRSH);
 	if (!wl->mac_held)
@@ -993,6 +994,7 @@ static void b67_ac_self_write(struct b67_wl *wl)
  */
 static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 {
+	bool init;
 	int err;
 
 	err = b67_lmac_suspend(wl);
@@ -1009,7 +1011,8 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 		err = -EOPNOTSUPP;
 	else
 		err = b67_phy_ac_switch_chanspec(wl, chanspec);
-	if (err == -EOPNOTSUPP) {
+	init = err == -EOPNOTSUPP;
+	if (init) {
 		b67_ac_phy_reset(wl->core, chanspec);
 		err = b67_phy_ac_init_chanspec(wl, chanspec);
 		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_CHAN, chanspec);
@@ -1025,6 +1028,9 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 	if (!err) {
 		wl->ac.chanspec = chanspec;
 		b67_phy_ac_set_power(wl, wl->hw->conf.power_level);
+		/* A switch starts them where they were */
+		if (init)
+			b67_phy_ac_tpc_start_target(wl);
 		b67_ac_beacon_chan(wl);
 	}
 	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
@@ -1041,6 +1047,7 @@ static int b67_ac_set_power(struct b67_wl *wl)
 	if (err)
 		return err;
 	b67_phy_ac_set_power(wl, wl->hw->conf.power_level);
+	b67_phy_ac_tpc_start_target(wl);
 	b67_lmac_resume(wl);
 	return 0;
 }

@@ -62,6 +62,8 @@
 #define  B67_PHY_AC_TPC_START_SET		0x1000
 #define  B67_PHY_AC_TPC_START_INDEX		0x007f
 #define  B67_PHY_AC_TPC_START_INIT		0x0032	/* The index of an init */
+/* Its power on 5 GHz, in 0.25 dBm: the RT-AC86U's mean and 2 dB */
+#define  B67_PHY_AC_TPC_START_LEVEL		0x004c
 #define B67_PHY_AC_TPC_TARGET			0x646
 #define  B67_PHY_AC_TPC_TARGET_POWER		0x007f	/* In 0.25 dBm */
 #define  B67_PHY_AC_TPC_TARGET_MIN		0x0008	/* The firmware's lowest */
@@ -172,6 +174,7 @@ int b67_phy_ac_switch_chanspec(struct b67_wl *wl, u16 chanspec);
 void b67_phy_ac_set_power(struct b67_wl *wl, int dbm);
 bool b67_phy_ac_tpc_check(struct b67_wl *wl);
 void b67_phy_ac_tpc_hold(struct b67_wl *wl);
+void b67_phy_ac_tpc_start_target(struct b67_wl *wl);
 bool b67_phy_ac_vasip_ok(struct b67_wl *wl);
 bool b67_phy_ac_radar_known(u16 chanspec);
 

@@ -3905,3 +3905,26 @@ void b67_phy_ac_set_power(struct b67_wl *wl, int dbm)
 	}
 	b67_phy_ac_tpc_hold(wl);
 }
+
+/*
+ * After b67_phy_ac_set_power(): each TX power loop starts from the index of an
+ * init, or a lower gain for a lower target. The first frames go out at the
+ * index before the loop has seen one. An index is about 0.5 dB.
+ */
+void b67_phy_ac_tpc_start_target(struct b67_wl *wl)
+{
+	int target;
+	u16 co;
+
+	if (wl->ac.band_2g)
+		return;
+	target = b67_phy_read(wl, B67_PHY_AC_TPC_TARGET) &
+		 B67_PHY_AC_TPC_TARGET_POWER;
+	for_each_core(co)
+		b67_phy_rmw(wl, B67_PHY_AC_TPC_START + co,
+			    B67_PHY_AC_TPC_START_SET |
+			    B67_PHY_AC_TPC_START_INDEX,
+			    B67_PHY_AC_TPC_START_SET |
+			    (B67_PHY_AC_TPC_START_INIT +
+			     max(B67_PHY_AC_TPC_START_LEVEL - target, 0) / 2));
+}
