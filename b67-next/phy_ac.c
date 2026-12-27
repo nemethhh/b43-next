@@ -2725,7 +2725,11 @@ static const struct b67_phy_ac_radar_th *b67_phy_ac_radar_th(u16 chanspec)
 	return NULL;
 }
 
-/* Whether an init on @chanspec arms the radar detector with its thresholds */
+/*
+ * Whether an init on @chanspec arms the radar detector with its thresholds.
+ * Not at 160 MHz: b67_phy_ac_radar_160() is there, but how many radars it
+ * finds while an AP sends is not measured yet.
+ */
 bool b67_phy_ac_radar_known(u16 chanspec)
 {
 	return b67_phy_ac_radar_th(chanspec);
@@ -2784,6 +2788,37 @@ static void b67_phy_ac_radar_5g(struct b67_wl *wl, unsigned int k,
 	b67_phy_write(wl, 0x1171, 0x0014);
 	b67_phy_write(wl, 0x117f, 0x043d);
 	b67_phy_write(wl, 0x116f, 0xa000);
+}
+
+/*
+ * At 160 MHz the radar channels, 52 to 64, are on RF cores 2 and 3. The first
+ * detector does not hear these cores, the second one does (measured). Its
+ * registers, 0x1160 on, are those of 0x0250 on again, but it has one FIFO.
+ *
+ * No trace arms it: every init writes nine of its registers and leaves it off.
+ * The values here are the first one's on 52/80, as each half is a channel of
+ * 80 MHz. The init before is of 20 MHz, so what follows the width is written
+ * again. Of 0x1171 the init's value is the same, and of 0x1170 it stays: the
+ * bits that differ do not stick.
+ *
+ * 0x025c is the first one's switch. With it off the second one's FIFO holds
+ * only zeros and does not get empty (measured on 36/80).
+ */
+static void b67_phy_ac_radar_160(struct b67_wl *wl)
+{
+	b67_phy_write(wl, 0x1165, 0x06b4);
+	b67_phy_write(wl, 0x1166, 0x0030);
+	b67_phy_write(wl, 0x116d, 0x0000);
+	b67_phy_write(wl, 0x1169, 0x7f09);
+	b67_phy_write(wl, 0x116f, 0x5f88);
+	b67_phy_write(wl, 0x1174, 0x0141);
+	b67_phy_write(wl, 0x116e, 0x34a3);
+	b67_phy_write(wl, 0x116b, 0x001f);
+	b67_phy_write(wl, 0x1172, 0x0960);
+	b67_phy_write(wl, 0x1173, 0x0064);
+	b67_phy_write(wl, 0x1160, 0xac64);
+	b67_phy_write(wl, 0x025c, 0x0001);
+	b67_phy_write(wl, 0x116c, 0x0001);
 }
 
 /*
@@ -3705,6 +3740,8 @@ int b67_phy_ac_init_chanspec(struct b67_wl *wl, u16 chanspec)
 				 chanspec, false);
 	if (!err && w160)
 		err = b67_phy_ac_program(wl, chanspec, true);
+	if (!err && w160 && b67_phy_ac_radar_known(chanspec))
+		b67_phy_ac_radar_160(wl);
 	return b67_phy_ac_tuned(wl, err);
 }
 

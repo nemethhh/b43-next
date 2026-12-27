@@ -1418,8 +1418,8 @@ static int b67_ac_config_chan(struct b67_wl *wl,
 		tx_ok = true;
 	/*
 	 * An AP at 160 MHz only with the radar detector, whatever the
-	 * regulatory domain asks. Its thresholds there are not known yet, so
-	 * this refuses each one, also with B43_NEXT_B67_DFS.
+	 * regulatory domain asks. b67_phy_ac_radar_known() refuses each one
+	 * there for now, also with B43_NEXT_B67_DFS.
 	 */
 	if (b67_phy_ac_160(chanspec) && m->vifs[0] &&
 	    !b67_phy_ac_radar_known(chanspec))

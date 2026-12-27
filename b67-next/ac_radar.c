@@ -32,9 +32,15 @@
 #include "main.h"
 #include "phy_ac.h"
 
-#define B67_AC_RADAR_FIFOS		2
-#define B67_AC_RADAR_COUNT(f)		(0x0251 + (f))
-#define B67_AC_RADAR_DATA(f)		(0x0253 + (f))
+/*
+ * The detector's registers. At 160 MHz the second one has the radar channels,
+ * see b67_phy_ac_radar_160(). The first one has 36 to 48 there and is not read.
+ */
+#define B67_AC_RADAR_FIRST		0x0250
+#define B67_AC_RADAR_SECOND		0x1160
+#define B67_AC_RADAR_FIFOS		2	/* The second one has one */
+#define B67_AC_RADAR_COUNT(r, f)	((r)->base + 1 + (f))
+#define B67_AC_RADAR_DATA(r, f)		((r)->base + 3 + (f))
 /* Of a count: the words to read, and the flag at 504 words (full) */
 #define  B67_AC_RADAR_COUNT_WORDS	0x01ff
 #define  B67_AC_RADAR_COUNT_FULL	0x0400
@@ -54,6 +60,8 @@ struct b67_ac_radar {
 	unsigned long match_at;	/* The next call of the matcher, in jiffies */
 	bool on;
 	u16 chanspec;		/* The matcher's, 0: b67_ac_radar_drop() */
+	u16 base;		/* The detector's registers and FIFOs */
+	unsigned int fifos;
 	enum b43_radar_region region;	/* Of b67_ac_radar_region() */
 	struct b43_radar match;
 	/* The poll's words */
@@ -67,7 +75,7 @@ struct b67_ac_radar {
 	u32 missed[B67_AC_RADAR_FIFOS];	/* The matcher's buffer was full */
 	u32 suspend_errs;
 	u32 detected;
-	u16 p250;
+	u16 fields;
 	u16 last_count[B67_AC_RADAR_FIFOS];
 	/* The words of the last poll that had records */
 	u16 last[B67_AC_RADAR_FIFOS][B67_AC_RADAR_FULL_WORDS];
@@ -144,8 +152,8 @@ static bool b67_ac_radar_filling(struct b67_ac_radar *r)
 {
 	unsigned int f, n;
 
-	for (f = 0; f < B67_AC_RADAR_FIFOS; f++) {
-		n = b67_phy_read(r->wl, B67_AC_RADAR_COUNT(f)) &
+	for (f = 0; f < r->fifos; f++) {
+		n = b67_phy_read(r->wl, B67_AC_RADAR_COUNT(r, f)) &
 		    B67_AC_RADAR_COUNT_WORDS;
 		/* More than a FIFO holds: the chip does not answer */
 		if (n >= B67_AC_RADAR_FULL_WORDS / 2 &&
@@ -165,27 +173,28 @@ static void b67_ac_radar_read(struct b67_ac_radar *r)
 {
 	struct b67_wl *wl = r->wl;
 	unsigned int co, f, i;
-	u16 count[B67_AC_RADAR_FIFOS];
+	u16 count[B67_AC_RADAR_FIFOS] = {};
 
 	r->n[0] = 0;
 	r->n[1] = 0;
 	for_each_core(co)
 		b67_phy_write(wl, 0x07d0 + co, 0x8000);
-	r->p250 = b67_phy_read(wl, 0x0250);
+	r->fields = b67_phy_read(wl, r->base);
 	if (b67_lmac_suspend(wl)) {
 		r->suspend_errs++;
 		return;
 	}
-	for (f = 0; f < B67_AC_RADAR_FIFOS; f++) {
-		count[f] = b67_phy_read(wl, B67_AC_RADAR_COUNT(f));
+	for (f = 0; f < r->fifos; f++) {
+		count[f] = b67_phy_read(wl, B67_AC_RADAR_COUNT(r, f));
 		/* The chip does not answer: no record */
 		if (count[f] == U16_MAX)
 			count[f] = 0;
 	}
-	for (f = 0; f < B67_AC_RADAR_FIFOS; f++) {
+	for (f = 0; f < r->fifos; f++) {
 		r->n[f] = b67_ac_radar_words(r, f, count[f]);
 		for (i = 0; i < r->n[f]; i++)
-			r->buf[f][i] = b67_phy_read(wl, B67_AC_RADAR_DATA(f));
+			r->buf[f][i] = b67_phy_read(wl,
+						    B67_AC_RADAR_DATA(r, f));
 	}
 	b67_lmac_resume(wl);
 	r->polls++;
@@ -254,9 +263,17 @@ static void b67_ac_radar_work(struct wiphy *wiphy, struct wiphy_work *work)
 	if (!r->on)
 		return;
 	if (r->chanspec != wl->ac.chanspec) {
+		r->chanspec = wl->ac.chanspec;
+		if (b67_phy_ac_160(r->chanspec)) {
+			r->base = B67_AC_RADAR_SECOND;
+			r->fifos = 1;
+		} else {
+			r->base = B67_AC_RADAR_FIRST;
+			r->fifos = B67_AC_RADAR_FIFOS;
+		}
+		/* These records are dropped */
 		b67_ac_radar_read(r);
 		b43_radar_reset(&r->match);
-		r->chanspec = wl->ac.chanspec;
 	}
 	r->match.region = READ_ONCE(r->region);
 	if (due || b67_ac_radar_filling(r)) {
@@ -338,8 +355,10 @@ static ssize_t b67_ac_radar_text(struct wiphy *wiphy, struct file *file,
 		       r->on ? "on" : "off", r->chanspec, r->polls,
 		       r->suspend_errs, r->detected, r->match.cut);
 	at += scnprintf(buf + at, size - at,
-			"last poll: P 0x250 %04x, 0x251 %04x, 0x252 %04x\n",
-			r->p250, r->last_count[0], r->last_count[1]);
+			"last poll: P 0x%x %04x, 0x%x %04x, 0x%x %04x\n",
+			r->base, r->fields,
+			B67_AC_RADAR_COUNT(r, 0), r->last_count[0],
+			B67_AC_RADAR_COUNT(r, 1), r->last_count[1]);
 	for (f = 0; f < B67_AC_RADAR_FIFOS; f++) {
 		at += scnprintf(buf + at, size - at,
 				"FIFO %u: %u records, full %u, not of whole records %u, not matched %u\n",
@@ -426,6 +445,7 @@ struct b67_ac_radar *b67_ac_radar_alloc(struct b67_wl *wl)
 	if (!r)
 		return NULL;
 	r->wl = wl;
+	r->base = B67_AC_RADAR_FIRST;
 	wiphy_delayed_work_init(&r->poll, b67_ac_radar_work);
 	b43_radar_reset(&r->match);
 	/* A 0.5 us pulse reads 0.4 us or more; pulses go missing under load */
