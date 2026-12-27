@@ -89,13 +89,18 @@ static const struct ieee80211_iface_limit b67_ac_radar_limits[] = {
 	},
 };
 
-/* One AP or station, as b67_ac_op_add_interface() takes */
+/*
+ * One AP or station, as b67_ac_op_add_interface() takes. Only here 160 MHz:
+ * not tried with two access points.
+ */
 static const struct ieee80211_iface_combination b67_ac_radar_comb = {
 	.limits = b67_ac_radar_limits,
 	.n_limits = ARRAY_SIZE(b67_ac_radar_limits),
 	.max_interfaces = 1,
 	.num_different_channels = 1,
-	.radar_detect_widths = B67_AC_RADAR_WIDTHS,
+	.radar_detect_widths = B67_AC_RADAR_WIDTHS |
+			       (IS_ENABLED(CONFIG_B43_NEXT_B67_160) ?
+				BIT(NL80211_CHAN_WIDTH_160) : 0),
 };
 
 /* The combination with the radar widths, before the wiphy's registration */
