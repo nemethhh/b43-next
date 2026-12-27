@@ -109,10 +109,13 @@ struct b67_ac_dev {
 	struct ieee80211_vif *aps[B67_AC_BSSES];
 	struct wiphy_delayed_work beacon;
 	spinlock_t pull_lock;		/* A round over mac80211's TX queues */
-	struct sk_buff_head group;	/* For after a DTIM beacon */
+	/* For after a DTIM beacon, by the BSS's place. Without the mode at 0 */
+	struct sk_buff_head group[B67_AC_PLACES];
 	unsigned int tbtts;		/* Counted by the interrupts */
 	bool mbss_on;			/* The mode for several BSSes */
 	unsigned int mbss_tbtt;		/* Of its last beacons */
+	bool dtim_next;			/* By its last interrupt */
+	unsigned long groups;		/* Places with frames in the FIFO */
 	struct b67_ac_mbss mbss;
 	unsigned int csa_tbtt;		/* Of the last step of a countdown */
 	struct wiphy_work group_work;
@@ -386,12 +389,16 @@ static irqreturn_t b67_ac_irq_thread(int irq, void *data)
 		b67_ac_dma_txstatus(m->dma);
 	mutex_unlock(&m->service);
 	if (reason & (B67_IRQ_TBTT_INDI | B67_IRQ_DTIM_TBTT)) {
+		/* With both this comes late, and the next one is not known */
+		WRITE_ONCE(m->dtim_next, !(reason & B67_IRQ_TBTT_INDI));
 		WRITE_ONCE(m->tbtts, m->tbtts + 1);
 		if (READ_ONCE(m->mbss_on))
 			wiphy_delayed_work_queue(wl->hw->wiphy, &m->beacon, 0);
-		if (!skb_queue_empty(&m->group))
+		else if (!skb_queue_empty(&m->group[0]))
 			wiphy_work_queue(wl->hw->wiphy, &m->group_work);
 	}
+	if (reason & B67_IRQ_TX_OK && READ_ONCE(m->groups))
+		wiphy_work_queue(wl->hw->wiphy, &m->group_work);
 	if (READ_ONCE(m->irq_on))
 		b67_write32(wl, B67_MMIO_GEN_IRQ_MASK, b67_ac_irqs(m));
 	return IRQ_HANDLED;
@@ -583,6 +590,14 @@ static void b67_ac_ps_purge(void *data, struct ieee80211_sta *sta)
 				 &((struct b67_ac_sta *)sta->drv_priv)->held);
 }
 
+static void b67_ac_group_purge(struct b67_wl *wl)
+{
+	unsigned int i;
+
+	for (i = 0; i < B67_AC_PLACES; i++)
+		ieee80211_purge_tx_queue(wl->hw, &wl->ac_dev->group[i]);
+}
+
 static void b67_ac_down(struct b67_wl *wl)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
@@ -602,7 +617,8 @@ static void b67_ac_down(struct b67_wl *wl)
 	wiphy_delayed_work_cancel(wl->hw->wiphy, &m->rekey_work);
 	b67_ac_irq_off(wl);
 	wiphy_work_cancel(wl->hw->wiphy, &m->group_work);
-	ieee80211_purge_tx_queue(wl->hw, &m->group);
+	b67_ac_group_purge(wl);
+	WRITE_ONCE(m->groups, 0);
 	b67_lmac_stop(wl);
 	b67_ac_key_wipe(wl);
 	bcmn_core_disable(wl->core, 0);
@@ -803,6 +819,87 @@ static void b67_ac_watchdog(struct wiphy *wiphy, struct wiphy_work *work)
 				 msecs_to_jiffies(B67_AC_WATCHDOG_MS));
 }
 
+/* The frames of @q to the group FIFO: whether there was one */
+static bool b67_ac_group_post(struct ieee80211_hw *hw, struct sk_buff_head *q)
+{
+	struct b67_wl *wl = hw->priv;
+	struct ieee80211_hdr *hdr;
+	bool posted = false;
+	struct sk_buff *skb;
+
+	while ((skb = skb_dequeue(q))) {
+		hdr = (void *)skb->data;
+		if (!skb_queue_empty(q))
+			hdr->frame_control |=
+				cpu_to_le16(IEEE80211_FCTL_MOREDATA);
+		if (b67_ac_dma_tx(wl->ac_dev->dma, NULL, skb, true, false))
+			ieee80211_free_txskb(hw, skb);
+		else
+			posted = true;
+	}
+	return posted;
+}
+
+/* Of the mode for several BSSes: the group frames of a DTIM beacon are out */
+static void b67_ac_mbss_group_done(struct b67_wl *wl)
+{
+	struct b67_ac_dev *m = wl->ac_dev;
+
+	if (!m->groups || !b67_ac_dma_group_empty(m->dma))
+		return;
+	b67_ac_mbss_cookies_clear(wl, m->groups);
+	WRITE_ONCE(m->groups, 0);
+}
+
+/*
+ * Of the mode for several BSSes, before a DTIM beacon: the group frames of all
+ * BSSes go to the one FIFO. After the beacon the microcode sends those of the
+ * BSSes whose bit is set, up to the ID of the last one. A trace shows it with
+ * one frame a BSS, "the last one" is from the AX part (b67_groups()).
+ */
+static void b67_ac_mbss_group(struct b67_wl *wl)
+{
+	struct b67_ac_dev *m = wl->ac_dev;
+	unsigned long places = 0;
+	unsigned int i, place;
+
+	b67_ac_mbss_group_done(wl);
+	/* Some of the DTIM beacon before are still there: they go first */
+	if (m->groups)
+		return;
+	for (i = 0; i < B67_AC_BSSES && m->aps[i]; i++) {
+		place = b67_ac_place(m->aps[i]);
+		if (!b67_ac_group_post(wl->hw, &m->group[place]))
+			continue;
+		b67_ac_mbss_cookie(wl, place, b67_ac_dma_group_last(m->dma));
+		places |= BIT(place);
+	}
+	b67_ac_mbss_groups(wl, places);
+	WRITE_ONCE(m->groups, places);
+}
+
+/*
+ * After a beacon. The microcode sends the frames of the group FIFO after the
+ * next beacon, DTIM or not. So they go there only when the next one is a DTIM
+ * beacon, and only when the FIFO is empty. In the mode for several BSSes after
+ * a TX status.
+ */
+static void b67_ac_group_work(struct wiphy *wiphy, struct wiphy_work *work)
+{
+	struct b67_ac_dev *m = container_of(work, struct b67_ac_dev,
+					    group_work);
+	struct ieee80211_hw *hw = wiphy_to_ieee80211_hw(wiphy);
+
+	if (!m->up)
+		return;
+	if (m->mbss_on) {
+		b67_ac_mbss_group_done(hw->priv);
+		return;
+	}
+	if (b67_ac_beacon_dtim_next(hw->priv) && b67_ac_dma_group_empty(m->dma))
+		b67_ac_group_post(hw, &m->group[0]);
+}
+
 static void b67_ac_beacon_work(struct wiphy *wiphy, struct wiphy_work *work)
 {
 	struct b67_ac_dev *m = container_of(work, struct b67_ac_dev,
@@ -815,9 +912,12 @@ static void b67_ac_beacon_work(struct wiphy *wiphy, struct wiphy_work *work)
 		return;
 	if (m->mbss_on) {
 		/* Once, in the time before a TBTT: also set_tim comes here */
-		if (m->mbss_tbtt != tbtts)
-			b67_ac_mbss_beacons(wl, m->aps);
+		if (m->mbss_tbtt == tbtts)
+			return;
 		m->mbss_tbtt = tbtts;
+		b67_ac_mbss_beacons(wl, m->aps);
+		if (READ_ONCE(m->dtim_next))
+			b67_ac_mbss_group(wl);
 		return;
 	}
 	if (!m->aps[0]->bss_conf.csa_active) {
@@ -834,32 +934,6 @@ static void b67_ac_beacon_work(struct wiphy *wiphy, struct wiphy_work *work)
 	}
 	wiphy_delayed_work_queue(wiphy, &m->beacon,
 				 msecs_to_jiffies(B67_AC_BEACON_MS));
-}
-
-/*
- * After a beacon. The microcode sends the frames of the group FIFO after the
- * next beacon, DTIM or not. So they go there only when the next one is a DTIM
- * beacon, and only when the FIFO is empty.
- */
-static void b67_ac_group_work(struct wiphy *wiphy, struct wiphy_work *work)
-{
-	struct b67_ac_dev *m = container_of(work, struct b67_ac_dev,
-					    group_work);
-	struct ieee80211_hw *hw = wiphy_to_ieee80211_hw(wiphy);
-	struct ieee80211_hdr *hdr;
-	struct sk_buff *skb;
-
-	if (!m->up || !b67_ac_beacon_dtim_next(hw->priv) ||
-	    !b67_ac_dma_group_empty(m->dma))
-		return;
-	while ((skb = skb_dequeue(&m->group))) {
-		hdr = (void *)skb->data;
-		if (!skb_queue_empty(&m->group))
-			hdr->frame_control |=
-				cpu_to_le16(IEEE80211_FCTL_MOREDATA);
-		if (b67_ac_dma_tx(m->dma, NULL, skb, true, false))
-			ieee80211_free_txskb(hw, skb);
-	}
 }
 
 /*
@@ -1007,11 +1081,15 @@ static void b67_ac_tx(struct ieee80211_hw *hw, struct ieee80211_sta *sta,
 		      struct sk_buff *skb, bool more)
 {
 	struct b67_wl *wl = hw->priv;
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
 	struct b67_ac_dev *m = wl->ac_dev;
+	struct sk_buff_head *q;
 
-	if (IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_CTL_SEND_AFTER_DTIM) {
-		if (skb_queue_len(&m->group) < B67_AC_GROUP_MAX)
-			skb_queue_tail(&m->group, skb);
+	if (info->flags & IEEE80211_TX_CTL_SEND_AFTER_DTIM) {
+		q = &m->group[modparam_ac_mbss ?
+			      b67_ac_place(info->control.vif) : 0];
+		if (skb_queue_len(q) < B67_AC_GROUP_MAX)
+			skb_queue_tail(q, skb);
 		else
 			ieee80211_free_txskb(hw, skb);
 		return;
@@ -1345,13 +1423,20 @@ static int b67_ac_mbss_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 			       const struct ieee80211_bss_conf *conf)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
+	bool empty;
 	int err;
 
 	if (!conf->enable_beacon) {
+		ieee80211_purge_tx_queue(wl->hw, &m->group[b67_ac_place(vif)]);
+		/* What is in the FIFO goes out after a beacon only */
+		if (m->groups &&
+		    read_poll_timeout(b67_ac_dma_group_empty, empty, empty,
+				      1000, B67_AC_FLUSH_US, false, m->dma))
+			dev_warn(&wl->core->dev, "group frames of a BSS that stops are still queued\n");
+		b67_ac_mbss_group_done(wl);
 		if (m->aps[0])
 			return b67_ac_mbss_del(wl, vif);
 		b67_ac_bss_stop(wl);
-		ieee80211_purge_tx_queue(wl->hw, &m->group);
 		if (!m->mbss_on)
 			return 0;
 		b67_ac_mbss_irqs(wl, false);
@@ -1401,7 +1486,7 @@ static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 			b67_ac_bss_start(wl, conf);
 		} else {
 			b67_ac_bss_stop(wl);
-			ieee80211_purge_tx_queue(wl->hw, &m->group);
+			ieee80211_purge_tx_queue(wl->hw, &m->group[0]);
 		}
 	} else if (changed & BSS_CHANGED_BEACON && m->mbss_on) {
 		/*
@@ -2129,6 +2214,7 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 {
 	struct ieee80211_hw *hw;
 	struct b67_wl *wl;
+	unsigned int i;
 	u8 bands;
 	int err;
 
@@ -2154,7 +2240,8 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 	wiphy_delayed_work_init(&wl->ac_dev->watchdog, b67_ac_watchdog);
 	wiphy_delayed_work_init(&wl->ac_dev->beacon, b67_ac_beacon_work);
 	spin_lock_init(&wl->ac_dev->pull_lock);
-	skb_queue_head_init(&wl->ac_dev->group);
+	for (i = 0; i < B67_AC_PLACES; i++)
+		skb_queue_head_init(&wl->ac_dev->group[i]);
 	wiphy_work_init(&wl->ac_dev->group_work, b67_ac_group_work);
 	wiphy_work_init(&wl->ac_dev->ps_work, b67_ac_ps_work);
 	wiphy_delayed_work_init(&wl->ac_dev->rekey_work, b67_ac_rekey_work);

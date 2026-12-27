@@ -1301,6 +1301,18 @@ bool b67_ac_dma_group_empty(struct b67_ac_dma *d)
 	return empty;
 }
 
+/* The frame ID, as in the TX header, of the newest frame of the group FIFO */
+u16 b67_ac_dma_group_last(struct b67_ac_dma *d)
+{
+	const struct b67_ac_txq *q = &d->txq[B67_AC_TX_GROUP];
+	unsigned int slot;
+
+	spin_lock_bh(&d->lock);
+	slot = (q->head + B67_AC_DESCS - 1) % B67_AC_DESCS;
+	spin_unlock_bh(&d->lock);
+	return slot << B67_AC_FID_SLOT_SHIFT | B67_AC_TX_GROUP;
+}
+
 /*
  * Whether a frame to @sta is in a FIFO of the access categories. Not one that
  * answers a PS-Poll: select 7 would suppress it.

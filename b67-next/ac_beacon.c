@@ -272,6 +272,27 @@ int b67_ac_mbss_del(struct b67_wl *wl, const struct ieee80211_vif *vif)
 	return 0;
 }
 
+/* The ID of the last group frame of the BSS at @place, before a DTIM beacon */
+void b67_ac_mbss_cookie(struct b67_wl *wl, unsigned int place, u16 id)
+{
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_COOKIE(place), id);
+}
+
+/* After the TX statuses of the frames */
+void b67_ac_mbss_cookies_clear(struct b67_wl *wl, unsigned long places)
+{
+	unsigned int i;
+
+	for_each_set_bit(i, &places, B67_AC_PLACES)
+		b67_ac_mbss_cookie(wl, i, B67_AC_COOKIE_NONE);
+}
+
+/* The BSSes with group frames after the next beacon, a DTIM one */
+void b67_ac_mbss_groups(struct b67_wl *wl, u16 places)
+{
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_GROUP, places);
+}
+
 /*
  * The beacons of all BSSes, in the time from the interrupt before the TBTT to
  * the TBTT: each BSS has one template only. The microcode adds the length of

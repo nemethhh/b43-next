@@ -38,6 +38,9 @@ int b67_ac_mbss_stop(struct b67_wl *wl, const struct b67_ac_mbss *m);
 int b67_ac_mbss_add(struct b67_wl *wl, const struct ieee80211_vif *vif,
 		    bool two);
 int b67_ac_mbss_del(struct b67_wl *wl, const struct ieee80211_vif *vif);
+void b67_ac_mbss_cookie(struct b67_wl *wl, unsigned int place, u16 id);
+void b67_ac_mbss_cookies_clear(struct b67_wl *wl, unsigned long places);
+void b67_ac_mbss_groups(struct b67_wl *wl, u16 places);
 void b67_ac_mbss_beacons(struct b67_wl *wl, struct ieee80211_vif *const *aps);
 
 #endif /* B67_AC_BEACON_H_ */
