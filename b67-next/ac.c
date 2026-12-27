@@ -1394,6 +1394,8 @@ static int b67_ac_op_add_interface(struct ieee80211_hw *hw,
 	*slot = vif;
 	if (m->up)
 		b67_ac_self_write(wl);
+	if (m->up && m->mbss_on && vif == m->mgd)
+		b67_ac_mbss_addr(wl, vif);
 	b67_ac_radar_check(wl);
 	return 0;
 }
