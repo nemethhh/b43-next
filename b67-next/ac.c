@@ -154,6 +154,7 @@ static const struct ieee80211_iface_combination b67_ac_mbss_comb = {
 	.max_interfaces = B67_AC_BSSES,
 	.num_different_channels = 1,
 	.beacon_int_infra_match = true,
+	.radar_detect_widths = B67_AC_RADAR_WIDTHS,
 };
 
 /* What the addresses of two APs have in common */
@@ -189,7 +190,7 @@ MODULE_PARM_DESC(ac_txbf, "BCM4366c0: beamform to one VHT beamformee, if the VAS
 
 static bool modparam_ac_mbss;
 module_param_named(ac_mbss, modparam_ac_mbss, bool, 0444);
-MODULE_PARM_DESC(ac_mbss, "BCM4366c0: up to two access points on a radio, whose addresses differ in the low 3 bits only; no radar detection with it (default off)");
+MODULE_PARM_DESC(ac_mbss, "BCM4366c0: up to two access points on a radio, whose addresses differ in the low 3 bits only (default off)");
 
 static bool b67_ac_20mhz(u16 chanspec)
 {
@@ -1452,11 +1453,12 @@ static int b67_ac_op_start_ap(struct ieee80211_hw *hw,
 			      struct ieee80211_bss_conf *conf)
 {
 	struct b67_wl *wl = hw->priv;
-	struct ieee80211_vif *other = wl->ac_dev->aps[0];
+	struct ieee80211_vif *other = wl->ac_dev->vifs[0];
 
 	if (other == vif)
-		other = wl->ac_dev->aps[1];
-	if (!other)
+		other = wl->ac_dev->vifs[1];
+	/* Also one that is silent: it may send after a channel switch */
+	if (!other || !other->bss_conf.enable_beacon)
 		return 0;
 	/* B67_SHM_SH_DTIMPER holds one for all */
 	if (conf->dtim_period != other->bss_conf.dtim_period) {
@@ -1483,6 +1485,14 @@ static void b67_ac_ap_list(struct b67_ac_dev *m, struct ieee80211_vif *vif,
 	}
 }
 
+/* Whether @vif's beacon should be on, but b67_ac_no_cac() kept it off */
+static bool b67_ac_ap_silent(const struct b67_ac_dev *m,
+			     const struct ieee80211_vif *vif)
+{
+	return vif && vif->bss_conf.enable_beacon &&
+	       vif != m->aps[0] && vif != m->aps[1];
+}
+
 static void b67_ac_mbss_irqs(struct b67_wl *wl, bool on)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
@@ -1499,13 +1509,13 @@ static void b67_ac_mbss_irqs(struct b67_wl *wl, bool on)
  * common to both, as the TSF, is written for the first one only.
  */
 static int b67_ac_mbss_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
-			       const struct ieee80211_bss_conf *conf)
+			       const struct ieee80211_bss_conf *conf, bool on)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
 	bool empty;
 	int err;
 
-	if (!conf->enable_beacon) {
+	if (!on) {
 		ieee80211_purge_tx_queue(wl->hw, &m->group[b67_ac_place(vif)]);
 		/* What is in the FIFO goes out after a beacon only */
 		if (m->groups &&
@@ -1540,14 +1550,17 @@ static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 			      struct ieee80211_bss_conf *conf, u64 changed)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
+	bool on;
 	int err;
 
 	/* After a channel switch the AP may send again */
-	if (m->silent && changed & BSS_CHANGED_BEACON)
+	if (b67_ac_ap_silent(m, vif) && changed & BSS_CHANGED_BEACON)
 		changed |= BSS_CHANGED_BEACON_ENABLED;
 	if (changed & BSS_CHANGED_BEACON_ENABLED) {
-		WRITE_ONCE(m->silent, conf->enable_beacon && b67_ac_no_cac(wl));
-		b67_ac_ap_list(m, vif, conf->enable_beacon && !m->silent);
+		on = conf->enable_beacon && !b67_ac_no_cac(wl);
+		b67_ac_ap_list(m, vif, on);
+		WRITE_ONCE(m->silent, b67_ac_ap_silent(m, m->vifs[0]) ||
+				      b67_ac_ap_silent(m, m->vifs[1]));
 		/*
 		 * After a CAC: the channel's calibration, as the firmware
 		 * makes it after the 402 radar polls of its CAC (efw-sweep
@@ -1559,11 +1572,11 @@ static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 		if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS))
 			b67_ac_self_write(wl);
 		if (modparam_ac_mbss) {
-			err = b67_ac_mbss_changed(wl, vif, conf);
+			err = b67_ac_mbss_changed(wl, vif, conf, on);
 			if (err)
 				dev_err(&wl->core->dev, "BSS at place %u: beacon not %s (%d)\n",
-					b67_ac_place(vif),
-					conf->enable_beacon ? "on" : "off", err);
+					b67_ac_place(vif), on ? "on" : "off",
+					err);
 		} else if (m->aps[0]) {
 			b67_ac_beacon_work(wl->hw->wiphy, &m->beacon.work);
 			b67_ac_bss_start(wl, conf);
@@ -1572,7 +1585,7 @@ static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 			ieee80211_purge_tx_queue(wl->hw, &m->group[0]);
 		}
 		/* No beacon goes out that could count down */
-		if (m->silent && conf->csa_active)
+		if (b67_ac_ap_silent(m, vif) && conf->csa_active)
 			ieee80211_csa_finish(vif, 0);
 	} else if (changed & BSS_CHANGED_BEACON && m->mbss_on) {
 		/*
@@ -2370,14 +2383,16 @@ int b67_ac_probe(struct bcmn_device *core, const struct b67_chip *chip)
 		hw->wiphy->n_iface_combinations = 1;
 		/* As rt2x00dev.c */
 		hw->wiphy->addr_mask[ETH_ALEN - 1] = B67_AC_PLACES - 1;
-	} else if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
-		   !b67_chanspec_2g(wl->chanspec)) {
+	}
+	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
+	    !b67_chanspec_2g(wl->chanspec)) {
 		wl->ac_dev->radar = b67_ac_radar_alloc(wl);
 		if (!wl->ac_dev->radar) {
 			err = -ENOMEM;
 			goto err_fw;
 		}
-		b67_ac_radar_wiphy(hw->wiphy);
+		if (!modparam_ac_mbss)
+			b67_ac_radar_wiphy(hw->wiphy);
 		hw->wiphy->reg_notifier = b67_ac_reg_notifier;
 	}
 

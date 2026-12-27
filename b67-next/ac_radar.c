@@ -80,18 +80,13 @@ static const struct ieee80211_iface_limit b67_ac_radar_limits[] = {
 	},
 };
 
-/*
- * One AP or station, as b67_ac_op_add_interface() takes, with the widths
- * whose thresholds the traces have: no 40 MHz
- */
+/* One AP or station, as b67_ac_op_add_interface() takes */
 static const struct ieee80211_iface_combination b67_ac_radar_comb = {
 	.limits = b67_ac_radar_limits,
 	.n_limits = ARRAY_SIZE(b67_ac_radar_limits),
 	.max_interfaces = 1,
 	.num_different_channels = 1,
-	.radar_detect_widths = BIT(NL80211_CHAN_WIDTH_20_NOHT) |
-			       BIT(NL80211_CHAN_WIDTH_20) |
-			       BIT(NL80211_CHAN_WIDTH_80),
+	.radar_detect_widths = B67_AC_RADAR_WIDTHS,
 };
 
 /* The combination with the radar widths, before the wiphy's registration */

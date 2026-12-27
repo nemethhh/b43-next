@@ -10,6 +10,11 @@ struct b67_wl;
 
 /* The BCM4366c0's radar poll (ac_radar.c), with B43_NEXT_B67_DFS */
 #if IS_ENABLED(CONFIG_B43_NEXT_B67_DFS)
+/* The widths whose thresholds the traces have: no 40 MHz */
+#define B67_AC_RADAR_WIDTHS	(BIT(NL80211_CHAN_WIDTH_20_NOHT) | \
+				 BIT(NL80211_CHAN_WIDTH_20) | \
+				 BIT(NL80211_CHAN_WIDTH_80))
+
 struct b67_ac_radar *b67_ac_radar_alloc(struct b67_wl *wl);
 void b67_ac_radar_free(struct b67_ac_radar *r);
 void b67_ac_radar_wiphy(struct wiphy *wiphy);
@@ -19,6 +24,8 @@ void b67_ac_radar_region(struct b67_ac_radar *r,
 			 enum nl80211_dfs_regions region);
 void b67_ac_radar_debugfs(struct b67_ac_radar *r);
 #else
+#define B67_AC_RADAR_WIDTHS	0
+
 static inline struct b67_ac_radar *b67_ac_radar_alloc(struct b67_wl *wl)
 {
 	return NULL;
