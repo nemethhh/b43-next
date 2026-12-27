@@ -1417,20 +1417,20 @@ static int b67_ac_config_chan(struct b67_wl *wl,
 	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->aps[0])
 		tx_ok = true;
 	/*
-	 * An AP at 160 MHz only with the radar detector, whatever the
-	 * regulatory domain asks. b67_phy_ac_radar_known() refuses each one
-	 * there for now, also with B43_NEXT_B67_DFS.
+	 * An AP on radar channels only where the driver finds radar: by the
+	 * regulatory domain, at 160 MHz always
 	 */
-	if (b67_phy_ac_160(chanspec) && m->vifs[0] &&
-	    !b67_phy_ac_radar_known(chanspec))
-		return -EINVAL;
-	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->vifs[0] &&
-	    !(wl->hw->conf.flags & IEEE80211_CONF_OFFCHANNEL) &&
-	    cfg80211_chandef_dfs_required(wl->hw->wiphy, def,
-					  NL80211_IFTYPE_AP) > 0 &&
-	    !b67_phy_ac_radar_known(chanspec)) {
-		dev_warn(&wl->core->dev, "chanspec 0x%04x: no radar thresholds for an AP\n",
-			 chanspec);
+	if (m->vifs[0] && !b67_phy_ac_radar_known(chanspec) &&
+	    (b67_phy_ac_160(chanspec) ||
+	     (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
+	      !(wl->hw->conf.flags & IEEE80211_CONF_OFFCHANNEL) &&
+	      cfg80211_chandef_dfs_required(wl->hw->wiphy, def,
+					    NL80211_IFTYPE_AP) > 0))) {
+		dev_warn(&wl->core->dev, "no AP on chanspec 0x%04x: %s\n",
+			 chanspec,
+			 IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) ?
+			 "no radar detection there" :
+			 "it needs radar detection, B43_NEXT_B67_DFS");
 		return -EINVAL;
 	}
 	if (m->up && chanspec != wl->chanspec) {
