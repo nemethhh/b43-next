@@ -56,8 +56,9 @@
  * which a channel switch writes from the estimate
  */
 #define B67_PHY_AC_TPC_EST			0x640	/* Read only */
-#define  B67_PHY_AC_TPC_EST_VALID		0x8000
+#define  B67_PHY_AC_TPC_EST_VALID		0x8000	/* New since the last read */
 #define  B67_PHY_AC_TPC_EST_INDEX		0x7f00
+#define  B67_PHY_AC_TPC_EST_POWER		0x007f	/* In 0.25 dBm */
 #define B67_PHY_AC_TPC_START			0x644
 #define  B67_PHY_AC_TPC_START_SET		0x1000
 #define  B67_PHY_AC_TPC_START_INDEX		0x007f

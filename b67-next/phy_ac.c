@@ -531,6 +531,21 @@ void b67_phy_ac_carrier_search(struct b67_wl *wl, bool on)
 	b67_phy_write(wl, B67_PHY_AC_CCA_OFF, on ? 0x0fff : 0);
 }
 
+/*
+ * B67_PHY_AC_TPC_EST of the core at @co. Before its loop has seen a frame
+ * the index there is not the start's: this gives the start's then.
+ */
+static u16 b67_phy_ac_tpc_est(struct b67_wl *wl, u16 co)
+{
+	u16 est = b67_phy_read(wl, B67_PHY_AC_TPC_EST + co);
+
+	if (est & (B67_PHY_AC_TPC_EST_VALID | B67_PHY_AC_TPC_EST_POWER))
+		return est;
+	return FIELD_PREP(B67_PHY_AC_TPC_EST_INDEX,
+			  FIELD_GET(B67_PHY_AC_TPC_START_INDEX,
+				    b67_phy_read(wl, B67_PHY_AC_TPC_START + co)));
+}
+
 /* What a switch keeps of the TX power loops, for their start */
 static void b67_phy_ac_tpc_save(struct b67_wl *wl, struct b67_phy_ac_tune *t)
 {
@@ -539,7 +554,7 @@ static void b67_phy_ac_tpc_save(struct b67_wl *wl, struct b67_phy_ac_tune *t)
 
 	for (core = 0; core < B67_PHY_AC_CORES; core++) {
 		co = core * B67_PHY_AC_CORE_STRIDE;
-		t->tpc_est[core] = b67_phy_read(wl, B67_PHY_AC_TPC_EST + co);
+		t->tpc_est[core] = b67_phy_ac_tpc_est(wl, co);
 		b67_phy_read(wl, B67_PHY_AC_TPC_TARGET + co);
 	}
 	b67_phy_rewrite(wl, 0x0071);
@@ -2290,8 +2305,8 @@ static void b67_phy_ac_tpc_est_read(struct b67_wl *wl,
 	unsigned int core;
 
 	for (core = 0; core < B67_PHY_AC_CORES; core++)
-		t->tpc_est[core] = b67_phy_read(wl, B67_PHY_AC_TPC_EST +
-						core * B67_PHY_AC_CORE_STRIDE);
+		t->tpc_est[core] = b67_phy_ac_tpc_est(wl, core *
+						      B67_PHY_AC_CORE_STRIDE);
 }
 
 static void b67_phy_ac_tpc_start_write(struct b67_wl *wl,
