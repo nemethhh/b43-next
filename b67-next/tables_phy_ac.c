@@ -4511,6 +4511,101 @@ const struct b67_phy_ac_bw b67_phy_ac_bws[] = {
 };
 /* gen.py: end */
 
+/*
+ * The cells of 60/40's frames of 40 MHz: the target of its row, 0x44, less the
+ * cap of 0x1a that the firmware 10.28.2 of the AP-344 has there
+ */
+static const u32 b67_actab_30_eb8_60_40[8] = {
+	0x002a002a, 0x002a002a, 0x002a002a, 0x002a002a,
+	0x002a002a, 0x002a002a, 0x00000000, 0x00000000,
+};
+
+/*
+ * 52/40 and 60/40, which no capture of the askey-rtv1907 has. The firmware
+ * 10.28.2 of the AP-344, brought up there without a network, loads the same
+ * table 0x30 on 52/40 as on 44/40, and on 60/40 differs in the cap of the
+ * frames of 40 MHz only. So the power values are those of 44/40, with that cap;
+ * the relation is measured on the AP-344 only. shm_0384 bits 15:8 are half of
+ * the lowest cell of the widest frames, as in every row and load seen.
+ * tab_11_001 is that of all rows from 52 on.
+ */
+const struct b67_phy_ac_chan b67_phy_ac_chans_dfs40[2] = {
+	{
+		.chanspec = 0xd836,
+		.phy_0324 = 0x003c,
+		.phy_0910 = 0x0800,
+		.phy_0910_2 = 0x0008,
+		.phy_1640 = 0x0016,
+		.phy_1840 = 0x0010,
+		.tab_11_000 = b67_actab_11_000,
+		.tab_11_001 = b67_actab_11_001_2,
+		.shm_061e = 0x00f8,
+		.shm_056e = 0x0060,
+		.shm_05c6 = 0x0060,
+		.shm_05dc = 0x0060,
+		.shm_05f2 = 0x0060,
+		.shm_0608 = 0x0060,
+		.phy_0646 = 0x0044,
+		.tab_40_000 = b67_actab_40_000_7,
+		.tab_60_000 = b67_actab_60_000_6,
+		.tab_80_000 = b67_actab_80_000_6,
+		.tab_a0_000 = b67_actab_a0_000_6,
+		.tab_30_e90 = b67_actab_30_e90_6,
+		.tab_30_e98 = b67_actab_30_e98_3,
+		.tab_30_ea0 = b67_actab_30_e98_3,
+		.tab_30_ea8 = b67_actab_30_ea8_6,
+		.tab_30_eb0 = b67_actab_30_ea8_6,
+		.tab_30_eb8 = b67_actab_30_e90_6,
+		.tab_30_ec0 = b67_actab_30_e98_3,
+		.tab_30_ec8 = b67_actab_30_e98_3,
+		.tab_30_ed0 = b67_actab_30_ea8_6,
+		.tab_30_ed8 = b67_actab_30_ea8_6,
+		.tab_30_ee0 = b67_actab_30_eb8,
+		.tab_30_ee8 = b67_actab_30_eb8,
+		.tab_30_ef0 = b67_actab_30_eb8,
+		.tab_30_ef8 = b67_actab_30_eb8,
+		.tab_30_f00 = b67_actab_30_eb8,
+		.shm_0384 = 0x0c09,
+	},
+	{
+		.chanspec = 0xd83e,
+		.phy_0324 = 0x003c,
+		.phy_0910 = 0x0800,
+		.phy_0910_2 = 0x0008,
+		.phy_1640 = 0x0016,
+		.phy_1840 = 0x0010,
+		.tab_11_000 = b67_actab_11_000,
+		.tab_11_001 = b67_actab_11_001_2,
+		.shm_061e = 0x00f8,
+		.shm_056e = 0x0060,
+		.shm_05c6 = 0x0060,
+		.shm_05dc = 0x0060,
+		.shm_05f2 = 0x0060,
+		.shm_0608 = 0x0060,
+		.phy_0646 = 0x0044,
+		.tab_40_000 = b67_actab_40_000_7,
+		.tab_60_000 = b67_actab_60_000_6,
+		.tab_80_000 = b67_actab_80_000_6,
+		.tab_a0_000 = b67_actab_a0_000_6,
+		.tab_30_e90 = b67_actab_30_e90_6,
+		.tab_30_e98 = b67_actab_30_e98_3,
+		.tab_30_ea0 = b67_actab_30_e98_3,
+		.tab_30_ea8 = b67_actab_30_ea8_6,
+		.tab_30_eb0 = b67_actab_30_ea8_6,
+		.tab_30_eb8 = b67_actab_30_eb8_60_40,
+		.tab_30_ec0 = b67_actab_30_eb8_60_40,
+		.tab_30_ec8 = b67_actab_30_eb8_60_40,
+		.tab_30_ed0 = b67_actab_30_eb8_60_40,
+		.tab_30_ed8 = b67_actab_30_eb8_60_40,
+		.tab_30_ee0 = b67_actab_30_eb8,
+		.tab_30_ee8 = b67_actab_30_eb8,
+		.tab_30_ef0 = b67_actab_30_eb8,
+		.tab_30_ef8 = b67_actab_30_eb8,
+		.tab_30_f00 = b67_actab_30_eb8,
+		.shm_0384 = 0x1509,
+	},
+};
+
 const unsigned int b67_phy_ac_n_chans = ARRAY_SIZE(b67_phy_ac_chans);
 
 u16 b67_phy_ac_tbl_lock(struct b67_wl *wl)

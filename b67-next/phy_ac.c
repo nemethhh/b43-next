@@ -3641,6 +3641,10 @@ static const struct b67_phy_ac_chan *b67_phy_ac_find(u16 chanspec)
 		if (b67_phy_ac_chans[i].chanspec ==
 		    (chanspec & ~B67_CHANSPEC_SB))
 			return &b67_phy_ac_chans[i];
+	for (i = 0; i < ARRAY_SIZE(b67_phy_ac_chans_dfs40); i++)
+		if (b67_phy_ac_chans_dfs40[i].chanspec ==
+		    (chanspec & ~B67_CHANSPEC_SB))
+			return &b67_phy_ac_chans_dfs40[i];
 	return NULL;
 }
 

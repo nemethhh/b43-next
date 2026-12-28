@@ -2153,7 +2153,7 @@ static u32 b67_ac_chan_flags(unsigned int chan)
 	    !b67_ac_wide_known(chan + 6, B67_CHANSPEC_BW_80))
 		flags |= IEEE80211_CHAN_NO_80MHZ;
 	/*
-	 * The DFS channels have rows of 80 MHz but none of 40 MHz. hostapd
+	 * 100 to 144 have rows of 80 MHz but none of 40 MHz. hostapd
 	 * starts no 80 MHz AP where the primary's 40 MHz pair is not allowed.
 	 * A 40 MHz chandef there still gets -EINVAL.
 	 */

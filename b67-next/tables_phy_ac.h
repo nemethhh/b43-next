@@ -377,6 +377,7 @@ extern const u32 b67_actab_30_ee0_3[8];
 
 extern const struct b67_phy_ac_chan b67_phy_ac_chans[];
 extern const unsigned int b67_phy_ac_n_chans;
+extern const struct b67_phy_ac_chan b67_phy_ac_chans_dfs40[2];
 extern const struct b67_phy_ac_bw b67_phy_ac_bws[];
 
 /*

@@ -820,6 +820,53 @@ static const struct b67_radio_20693_bw b67_radio_20693_bws[] = {
 };
 /* gen.py: end */
 
+/*
+ * 52/40 and 60/40, as the firmware 10.28.2 of the AP-344 writes them when it is
+ * brought up there without a network; on 44/40 it writes that row's values
+ */
+static const struct b67_radio_20693_chan b67_radio_20693_chans_dfs40[] = {
+	{
+		.chanspec = 0xd836,
+		.radio_962 = 0x0005,
+		.radio_95a = 0x0780,
+		.radio_95b = 0x0880,
+		.radio_957 = 0x14fa,
+		.radio_81f = 0x0068,
+		.radio_818 = 0x073c,
+		.radio_813 = 0xfff1,
+		.radio_814 = 0xf1f7,
+		.radio_8a1 = 0x1786,
+		.radio_8a2 = 0x1f04,
+		.radio_8a3 = 0x0063,
+		.radio_8a4 = 0x0053,
+		.radio_cb1 = 0x0008,
+		.radio_c52 = 0x0aac,
+		.radio_e08 = 0x0080,
+		.radio_e04 = 0x0120,
+		.radio_c3c = 0x0400,
+	},
+	{
+		.chanspec = 0xd83e,
+		.radio_962 = 0x0005,
+		.radio_95a = 0x0780,
+		.radio_95b = 0x0880,
+		.radio_957 = 0x14fa,
+		.radio_81f = 0x0068,
+		.radio_818 = 0x073c,
+		.radio_813 = 0xffef,
+		.radio_814 = 0xeff5,
+		.radio_8a1 = 0x1566,
+		.radio_8a2 = 0x1ec4,
+		.radio_8a3 = 0x005b,
+		.radio_8a4 = 0x004b,
+		.radio_cb1 = 0x0008,
+		.radio_c52 = 0x0a9c,
+		.radio_e08 = 0x0080,
+		.radio_e04 = 0x0120,
+		.radio_c3c = 0x0400,
+	},
+};
+
 const struct b67_radio_20693_chan *b67_radio_20693_find(u16 chanspec)
 {
 	unsigned int i;
@@ -827,6 +874,9 @@ const struct b67_radio_20693_chan *b67_radio_20693_find(u16 chanspec)
 	for (i = 0; i < ARRAY_SIZE(b67_radio_20693_chans); i++)
 		if (b67_radio_20693_chans[i].chanspec == chanspec)
 			return &b67_radio_20693_chans[i];
+	for (i = 0; i < ARRAY_SIZE(b67_radio_20693_chans_dfs40); i++)
+		if (b67_radio_20693_chans_dfs40[i].chanspec == chanspec)
+			return &b67_radio_20693_chans_dfs40[i];
 	return NULL;
 }
 
