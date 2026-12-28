@@ -285,7 +285,7 @@ int b67_ac_mbss_stop(struct b67_wl *wl, const struct b67_ac_mbss *m)
 /*
  * The address that two interfaces have but for the place. In the mode the
  * microcode acknowledges by it for the one without a row of the address match
- * table: a second BSS, as the firmware does, or a station (board test).
+ * table: another BSS, as the firmware does, or a station (board test).
  */
 void b67_ac_mbss_addr(struct b67_wl *wl, const struct ieee80211_vif *vif)
 {
@@ -297,8 +297,8 @@ void b67_ac_mbss_addr(struct b67_wl *wl, const struct ieee80211_vif *vif)
 }
 
 /*
- * A BSS's name, before b67_ac_mbss_beacons() has its beacon. The other BSS's
- * beacon stays on. @two: it or another interface needs b67_ac_mbss_addr().
+ * A BSS's name, before b67_ac_mbss_beacons() has its beacon. The other BSSes'
+ * beacons stay on. @two: it or another interface needs b67_ac_mbss_addr().
  */
 int b67_ac_mbss_add(struct b67_wl *wl, const struct ieee80211_vif *vif,
 		    bool two)
@@ -387,7 +387,7 @@ void b67_ac_mbss_beacons(struct b67_wl *wl, struct ieee80211_vif *const *aps)
 		ssid_len = ssid ? ssid->datalen : 0;
 		pos = sizeof(hdr) + tim - ssid_len;
 		if (first && pos != first) {
-			dev_err_ratelimited(&wl->core->dev, "second beacon: TIM at %u less the name, not at %u\n",
+			dev_err_ratelimited(&wl->core->dev, "another beacon: TIM at %u less the name, not at %u\n",
 					    pos, first);
 			dev_kfree_skb(skb);
 			return;

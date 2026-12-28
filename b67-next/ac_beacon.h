@@ -5,8 +5,8 @@
 #include <linux/types.h>
 #include <net/mac80211.h>
 
-/* APs at a time. The second one only with ac_mbss */
-#define B67_AC_BSSES	2
+/* APs at a time. More than one only with ac_mbss */
+#define B67_AC_BSSES	4
 /*
  * Of the microcode's mode for several BSSes: places for templates and names. A
  * BSS's place is the low bits of its address. The addresses are the same in

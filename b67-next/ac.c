@@ -206,7 +206,7 @@ MODULE_PARM_DESC(ac_txbf, "BCM4366c0: beamform to one VHT beamformee, if the VAS
 
 static bool modparam_ac_mbss;
 module_param_named(ac_mbss, modparam_ac_mbss, bool, 0444);
-MODULE_PARM_DESC(ac_mbss, "BCM4366c0: up to two access points on a radio, or one and a station, whose addresses differ in the low 3 bits only; no radar detection beside a station (default off)");
+MODULE_PARM_DESC(ac_mbss, "BCM4366c0: up to four access points on a radio, or one and a station, whose addresses differ in the low 3 bits only; no radar detection beside a station (default off)");
 
 /*
  * 160 MHz only for one interface: b67_ac_tx_160() has the rules of an AP or of
@@ -1068,7 +1068,7 @@ static void b67_ac_beacon_work(struct wiphy *wiphy, struct wiphy_work *work)
 
 /*
  * The own address, for which the microcode acknowledges. Not in a CAC: nothing
- * may go out there. A second AP's and a station's beside an AP have no row
+ * may go out there. Other APs' and a station's beside an AP have no row
  * (b67_ac_mbss_addr()).
  */
 static void b67_ac_self_write(struct b67_wl *wl)
@@ -1402,7 +1402,7 @@ static bool b67_ac_vif_del(struct ieee80211_vif **list,
 
 /*
  * One station or access point, its address the one the microcode
- * acknowledges for. With ac_mbss an access point and a second one or a
+ * acknowledges for. With ac_mbss an access point and more of them or a
  * station: the firmware refuses an address that differs in more than the low
  * bits. mac80211 checks addr_mask only when an address changes, so here it is
  * checked for each interface.
@@ -1434,7 +1434,7 @@ static int b67_ac_op_add_interface(struct ieee80211_hw *hw,
 		return -EOPNOTSUPP;
 	if (other && !ether_addr_equal_masked(vif->addr, other->addr,
 					      b67_ac_addr_mask)) {
-		dev_err(&wl->core->dev, "no second interface: its address may differ from the first one's in the low 3 bits only\n");
+		dev_err(&wl->core->dev, "no other interface: its address may differ from the first one's in the low 3 bits only\n");
 		return -EINVAL;
 	}
 	*slot = vif;
@@ -1630,7 +1630,7 @@ static int b67_ac_op_start_ap(struct ieee80211_hw *hw,
 			continue;
 		/* B67_SHM_SH_DTIMPER holds one for all */
 		if (conf->dtim_period != other->bss_conf.dtim_period) {
-			dev_err(&wl->core->dev, "no second BSS: its DTIM period %u is not the first one's, %u\n",
+			dev_err(&wl->core->dev, "no other BSS: its DTIM period %u is not that of a running one, %u\n",
 				conf->dtim_period, other->bss_conf.dtim_period);
 			return -EINVAL;
 		}
@@ -1681,8 +1681,8 @@ static void b67_ac_mbss_irqs(struct b67_wl *wl, bool on)
 /*
  * With ac_mbss, after b67_ac_ap_list(): the mode is on from the first BSS's
  * start to the last one's stop, as the firmware does not change it under a
- * running BSS. A second BSS's beacon comes with the next interrupt. What is
- * common to both, as the TSF, is written for the first one only.
+ * running BSS. Another BSS's beacon comes with the next interrupt. What is
+ * common to all, as the TSF, is written for the first one only.
  */
 static int b67_ac_mbss_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 			       const struct ieee80211_bss_conf *conf, bool on)
