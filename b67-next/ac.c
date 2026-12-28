@@ -926,25 +926,23 @@ static void b67_ac_watchdog(struct wiphy *wiphy, struct wiphy_work *work)
 				 msecs_to_jiffies(B67_AC_WATCHDOG_MS));
 }
 
-/* The frames of @q to the group FIFO: whether there was one */
+/* The next frame of @q to the group FIFO: whether there was one and it is in */
 static bool b67_ac_group_post(struct ieee80211_hw *hw, struct sk_buff_head *q)
 {
+	struct sk_buff *skb = skb_dequeue(q);
 	struct b67_wl *wl = hw->priv;
 	struct ieee80211_hdr *hdr;
-	bool posted = false;
-	struct sk_buff *skb;
 
-	while ((skb = skb_dequeue(q))) {
-		hdr = (void *)skb->data;
-		if (!skb_queue_empty(q))
-			hdr->frame_control |=
-				cpu_to_le16(IEEE80211_FCTL_MOREDATA);
-		if (b67_ac_dma_tx(wl->ac_dev->dma, NULL, skb, true, false))
-			ieee80211_free_txskb(hw, skb);
-		else
-			posted = true;
+	if (!skb)
+		return false;
+	hdr = (void *)skb->data;
+	if (!skb_queue_empty(q))
+		hdr->frame_control |= cpu_to_le16(IEEE80211_FCTL_MOREDATA);
+	if (b67_ac_dma_tx(wl->ac_dev->dma, NULL, skb, true, false)) {
+		ieee80211_free_txskb(hw, skb);
+		return false;
 	}
-	return posted;
+	return true;
 }
 
 /* Of the mode for several BSSes: the group frames of a DTIM beacon are out */
@@ -962,25 +960,35 @@ static void b67_ac_mbss_group_done(struct b67_wl *wl)
  * Of the mode for several BSSes, before a DTIM beacon: the group frames of all
  * BSSes go to the one FIFO. After the beacon the microcode sends those of the
  * BSSes whose bit is set, up to the ID of the last one. A trace shows it with
- * one frame a BSS, "the last one" is from the AX part (b67_groups()).
+ * one frame a BSS, "the last one" is from the AX part (b67_groups()). The BSSes
+ * take turns, as in mt76x02_enqueue_buffered_bc(): a client that gets no frame
+ * soon after the beacon goes to sleep again.
  */
 static void b67_ac_mbss_group(struct b67_wl *wl)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
+	u16 last[B67_AC_PLACES];
 	unsigned long places = 0;
 	unsigned int i, place;
+	bool posted;
 
 	b67_ac_mbss_group_done(wl);
 	/* Some of the DTIM beacon before are still there: they go first */
 	if (m->groups)
 		return;
-	for (i = 0; i < B67_AC_BSSES && m->aps[i]; i++) {
-		place = b67_ac_place(m->aps[i]);
-		if (!b67_ac_group_post(wl->hw, &m->group[place]))
-			continue;
-		b67_ac_mbss_cookie(wl, place, b67_ac_dma_group_last(m->dma));
-		places |= BIT(place);
-	}
+	do {
+		posted = false;
+		for (i = 0; i < B67_AC_BSSES && m->aps[i]; i++) {
+			place = b67_ac_place(m->aps[i]);
+			if (!b67_ac_group_post(wl->hw, &m->group[place]))
+				continue;
+			last[place] = b67_ac_dma_group_last(m->dma);
+			places |= BIT(place);
+			posted = true;
+		}
+	} while (posted);
+	for_each_set_bit(place, &places, B67_AC_PLACES)
+		b67_ac_mbss_cookie(wl, place, last[place]);
 	b67_ac_mbss_groups(wl, places);
 	WRITE_ONCE(m->groups, places);
 }
@@ -1004,7 +1012,8 @@ static void b67_ac_group_work(struct wiphy *wiphy, struct wiphy_work *work)
 		return;
 	}
 	if (b67_ac_beacon_dtim_next(hw->priv) && b67_ac_dma_group_empty(m->dma))
-		b67_ac_group_post(hw, &m->group[0]);
+		while (!skb_queue_empty(&m->group[0]))
+			b67_ac_group_post(hw, &m->group[0]);
 }
 
 static void b67_ac_beacon_work(struct wiphy *wiphy, struct wiphy_work *work)
