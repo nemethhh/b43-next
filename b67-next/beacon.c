@@ -1146,7 +1146,7 @@ static void b67_beacon_first(struct b67_wl *wl)
  * The next TBTT of that interval in TU, a multiple of it, on a MAC that runs:
  * under TBTTHOLD, the TSF kept (ap.md 2.4). Returns its number.
  */
-static u64 b67_tbtt_next(struct b67_wl *wl, u16 beacon_int)
+u64 b67_tbtt_next(struct b67_wl *wl, u16 beacon_int)
 {
 	u32 us = beacon_int * 1024;
 	u64 tsf;

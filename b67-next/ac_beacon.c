@@ -159,9 +159,8 @@ void b67_ac_bss_start(struct b67_wl *wl, const struct ieee80211_bss_conf *conf)
 			b67_shm_read16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF5) &
 			~B67_AC_HOSTF5_PROBE_REQ);
 
-	/* The first TBTT. If it is over, the core goes on from it */
-	b67_write32(wl, B67_MMIO_TSF_CFP_REP, conf->beacon_int << 16);
-	b67_write32(wl, B67_MMIO_TSF_CFP_START, conf->beacon_int << 10);
+	/* After an AP's scan the TSF is not 0 */
+	b67_tbtt_next(wl, conf->beacon_int);
 	b67_maskset32(wl, B67_MMIO_MACCTL, ~0, B67_MACCTL_AP);
 }
 
