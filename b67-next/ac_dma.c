@@ -220,6 +220,7 @@ struct b67_ac_run {
 };
 
 static_assert(sizeof(struct b67_ac_txh) == B67_AC_TXH_LEN);
+static_assert(B67_AC_TX_RING == B67_AC_DESCS - 1);
 
 struct b67_ac_txq {
 	struct sk_buff *skb[B67_AC_DESCS];

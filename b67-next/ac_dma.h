@@ -25,6 +25,8 @@ struct sk_buff;
  * window
  */
 #define B67_AC_TX_INFLIGHT	64
+/* The frames that a FIFO's ring takes */
+#define B67_AC_TX_RING		255
 /* The rate blocks of a TX header */
 #define B67_AC_TX_RATES_MAX	4
 
