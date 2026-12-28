@@ -578,8 +578,8 @@ static const u8 b67_ac_rate_bws[B67_PHY_AC_BWS] = {
 
 /*
  * minstrel_ht has no rates of 160 MHz. So its rates of 80 MHz go to the AP at
- * 160 where that is allowed: it learns what they carry there. With both flags
- * mac80211 counts the airtime of 160 MHz and minstrel_ht finds its rate.
+ * 160 where that is allowed: it learns what they carry there. The TX status
+ * gives them back as rates of 80 MHz.
  */
 static void b67_ac_tx_rates_160(struct b67_wl *wl,
 				const struct ieee80211_sta *sta,
@@ -1383,8 +1383,11 @@ static void b67_ac_tx_tries(struct ieee80211_tx_info *info, const u32 *w)
 	struct ieee80211_tx_rate *rates = info->status.rates;
 	unsigned int i;
 
-	for (i = 0; i < B67_AC_TX_RATES_MAX && rates[i].idx >= 0; i++)
+	for (i = 0; i < B67_AC_TX_RATES_MAX && rates[i].idx >= 0; i++) {
 		rates[i].count = b67_ac_txs_tries(w, i);
+		/* minstrel_ht of v7.2.10 and later does not count a rate with it */
+		rates[i].flags &= ~IEEE80211_TX_RC_160_MHZ_WIDTH;
+	}
 	rates[0].count = max_t(u8, rates[0].count, 1);
 	for (; i < IEEE80211_TX_MAX_RATES; i++)
 		rates[i].idx = -1;
@@ -1417,6 +1420,7 @@ static void b67_ac_tx_ampdu_rates(struct b67_wl *wl, struct ieee80211_sta *sta,
 		rc.band = info->band;
 		rc.status.rates[0] = info->control.rates[i];
 		rc.status.rates[0].count = 1;
+		rc.status.rates[0].flags &= ~IEEE80211_TX_RC_160_MHZ_WIDTH;
 		rc.status.rates[1].idx = -1;
 		rc.status.ampdu_len = b67_ac_txs_tries(w, i);
 		/* With one rate the second count is of those acknowledged */
