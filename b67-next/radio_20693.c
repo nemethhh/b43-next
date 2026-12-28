@@ -912,6 +912,22 @@ static void b67_radio_20693_ldo_cal(struct b67_wl *wl)
 	}
 }
 
+/* The radio off: the enables that b67_radio_20693_ldo_cal() leaves on */
+void b67_radio_20693_off(struct b67_wl *wl)
+{
+	unsigned int core;
+	u16 co;
+
+	for (core = 0; core < B67_PHY_AC_CORES; core++) {
+		co = core * B67_RADIO_20693_CORE_STRIDE;
+		b67_radio_clear(wl, 0x088 + co, 0x0010);
+		b67_radio_clear(wl, 0x084 + co, 0x001e);
+		b67_radio_clear(wl, 0x873 + (core ? B67_RADIO_20693_CORE_STRIDE : 0),
+				0x0001);
+		b67_radio_clear(wl, 0x081 + co, 0x0001);
+	}
+}
+
 /*
  * Inference: the resistor calibration: enabled, two reads of its status,
  * its result read and the trim written. The trim's write is of the value

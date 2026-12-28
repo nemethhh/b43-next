@@ -66,6 +66,7 @@ const struct b67_radio_20693_bw *b67_radio_20693_bw(u16 chanspec);
 
 void b67_radio_20693_defaults(struct b67_wl *wl);
 void b67_radio_20693_cals(struct b67_wl *wl);
+void b67_radio_20693_off(struct b67_wl *wl);
 void b67_radio_20693_pll1_on(struct b67_wl *wl);
 void b67_radio_20693_8a5_pulse(struct b67_wl *wl);
 void b67_radio_20693_pll_tune(struct b67_wl *wl,

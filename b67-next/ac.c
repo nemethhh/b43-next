@@ -674,6 +674,8 @@ static void b67_ac_down(struct b67_wl *wl)
 	WRITE_ONCE(m->groups, 0);
 	b67_lmac_stop(wl);
 	b67_ac_key_wipe(wl);
+	/* The core's reset leaves the radio on, which disturbs another radio */
+	b67_radio_20693_off(wl);
 	bcmn_core_disable(wl->core, 0);
 	b67_ac_dma_stop(m->dma);
 	wl->state = 0;
