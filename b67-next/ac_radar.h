@@ -10,9 +10,10 @@ struct b67_wl;
 
 /* The BCM4366c0's radar poll (ac_radar.c), with B43_NEXT_B67_DFS */
 #if IS_ENABLED(CONFIG_B43_NEXT_B67_DFS)
-/* The widths whose thresholds the traces have: no 40 MHz */
+/* The widths with thresholds: b67_phy_ac_radar_ths[] */
 #define B67_AC_RADAR_WIDTHS	(BIT(NL80211_CHAN_WIDTH_20_NOHT) | \
 				 BIT(NL80211_CHAN_WIDTH_20) | \
+				 BIT(NL80211_CHAN_WIDTH_40) | \
 				 BIT(NL80211_CHAN_WIDTH_80))
 
 struct b67_ac_radar *b67_ac_radar_alloc(struct b67_wl *wl);

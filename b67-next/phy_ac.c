@@ -2690,8 +2690,10 @@ static void b67_phy_ac_radar_setup(struct b67_wl *wl,
 /*
  * The radar thresholds of the firmware 10.10 on the DFS chanspecs of the
  * askey-rtv1907 traces: thresh0 (0x0255, 0x0266) and thresh1 (0x0256,
- * 0x0267, SHM 0x0066). No trace has the others: 64 and 100-140 at 20 MHz
- * (thresh1 is 0x0024 at 52-60 and 0x0020 at 144), and 40 MHz.
+ * 0x0267, SHM 0x0066). No trace has the others. 64/20 and 40 MHz were chosen by
+ * measurement on 36 of the AP-344, with pulses of its other radio. 100-140 at
+ * 20 MHz are missing (thresh1 is 0x0024 at 52-60 and 0x0020 at 144), and 40 MHz
+ * from 100 on.
  */
 static const struct b67_phy_ac_radar_th {
 	u16 chanspec;
@@ -2701,7 +2703,10 @@ static const struct b67_phy_ac_radar_th {
 	{ 0xd034, 0x06ac, 0x0024 },	/* 52/20: efw-sweep-dfs20 00 */
 	{ 0xd038, 0x06ac, 0x0024 },	/* 56/20: efw-sweep-dfs20 01 */
 	{ 0xd03c, 0x06ac, 0x0024 },	/* 60/20: efw-sweep-dfs20 02 */
+	{ 0xd040, 0x06ac, 0x0024 },	/* 64/20: measured on 36/20 */
 	{ 0xd090, 0x06ac, 0x0020 },	/* 144/20: efw-sweep 16 */
+	{ 0xd836, 0x06ac, 0x0024 },	/* 52/40: measured on 36/40 */
+	{ 0xd83e, 0x06ac, 0x0024 },	/* 60/40: as 52/40 */
 	{ 0xe03a, 0x06b4, 0x0030 },	/* 52/80: efw-sweep 09 */
 	{ 0xe06a, 0x06b4, 0x0030 },	/* 100/80: efw-sweep 10 */
 	{ 0xe08a, 0x06b4, 0x0030 },	/* 132/80: efw-sweep 11 */

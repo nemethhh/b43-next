@@ -112,12 +112,12 @@ void b67_ac_radar_wiphy(struct wiphy *wiphy)
 
 /*
  * A record as a pulse of radar_ac.c. Its time is in words 0, 1 and 3 as in
- * the BCM4360's entries (radar_ac.h), in 50 ns units at 20 and at 80 MHz,
- * 30 bits at 80 MHz. Shifted to 12.5 ns, the 30-bit time keeps its
+ * the BCM4360's entries (radar_ac.h), in 50 ns units at all widths,
+ * 30 bits at 80 MHz, 31 at 40 MHz. Shifted to 12.5 ns, the time keeps its
  * differences modulo 2^32, as radar_ac.c takes them.
  *
  * Its width is word 2 bits 7:0 and, below them, word 1 bits 15:12, in 50 ns
- * units at both widths (the BCM4360's unit follows the channel's width).
+ * units at all widths (the BCM4360's unit follows the channel's width).
  * Word 4 bits 8:0, signed, are its offset from the channel's centre in 0.5 MHz
  * units. Word 3 bit 5 is set on a tone from 1 us up, and clear on noise. All
  * were measured with pulses that one radio of an AP-344 sent to the other on
