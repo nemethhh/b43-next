@@ -1432,6 +1432,36 @@ static bool b67_ac_csa(const struct b67_ac_dev *m)
 }
 
 /*
+ * The chanspec of a channel, or an error where the driver can not work. An AP
+ * on radar channels only where the driver finds radar: by the regulatory
+ * domain, at 160 MHz always.
+ */
+static int b67_ac_chan_check(struct b67_wl *wl,
+			     const struct cfg80211_chan_def *def)
+{
+	int chanspec = b67_chandef_chanspec(def);
+
+	if (chanspec < 0)
+		return chanspec;
+	if (!b67_phy_ac_chanspec_known(chanspec))
+		return -EINVAL;
+	if (wl->ac_dev->vifs[0] && !b67_phy_ac_radar_known(chanspec) &&
+	    (b67_phy_ac_160(chanspec) ||
+	     (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
+	      !(wl->hw->conf.flags & IEEE80211_CONF_OFFCHANNEL) &&
+	      cfg80211_chandef_dfs_required(wl->hw->wiphy, def,
+					    NL80211_IFTYPE_AP) > 0))) {
+		dev_warn(&wl->core->dev, "no AP on chanspec 0x%04x: %s\n",
+			 chanspec,
+			 IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) ?
+			 "no radar detection there" :
+			 "it needs radar detection, B43_NEXT_B67_DFS");
+		return -EINVAL;
+	}
+	return chanspec;
+}
+
+/*
  * A calibration, which makes tones, only on a channel where the driver may
  * transmit, after the PHY's init. On a radar channel it waits for the AP's
  * start after the CAC (b67_ac_ap_changed()), at 160 MHz, which has radar
@@ -1447,33 +1477,14 @@ static int b67_ac_config_chan(struct b67_wl *wl,
 	bool tx_ok = !(def->chan->flags & (IEEE80211_CHAN_DISABLED |
 					   IEEE80211_CHAN_NO_IR |
 					   IEEE80211_CHAN_RADAR));
-	int chanspec = b67_chandef_chanspec(def);
+	int chanspec = b67_ac_chan_check(wl, def);
 	struct b67_ac_dev *m = wl->ac_dev;
 	int err = 0;
 
 	if (chanspec < 0)
 		return chanspec;
-	if (!b67_phy_ac_chanspec_known(chanspec))
-		return -EINVAL;
 	if (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) && m->aps[0])
 		tx_ok = true;
-	/*
-	 * An AP on radar channels only where the driver finds radar: by the
-	 * regulatory domain, at 160 MHz always
-	 */
-	if (m->vifs[0] && !b67_phy_ac_radar_known(chanspec) &&
-	    (b67_phy_ac_160(chanspec) ||
-	     (IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) &&
-	      !(wl->hw->conf.flags & IEEE80211_CONF_OFFCHANNEL) &&
-	      cfg80211_chandef_dfs_required(wl->hw->wiphy, def,
-					    NL80211_IFTYPE_AP) > 0))) {
-		dev_warn(&wl->core->dev, "no AP on chanspec 0x%04x: %s\n",
-			 chanspec,
-			 IS_ENABLED(CONFIG_B43_NEXT_B67_DFS) ?
-			 "no radar detection there" :
-			 "it needs radar detection, B43_NEXT_B67_DFS");
-		return -EINVAL;
-	}
 	if (m->up && chanspec != wl->chanspec) {
 		/* The template is still the old channel's: b67_ac_ap_changed() */
 		if (b67_ac_csa(m))
@@ -1858,7 +1869,8 @@ static int b67_ac_op_sta_state(struct ieee80211_hw *hw,
 /*
  * The AP of a station announces a channel switch. At 160 MHz it can be for a
  * radar, so the station does not stay for the countdown: with the error
- * mac80211 disconnects at once.
+ * mac80211 disconnects at once. An AP's own switch to a channel that the driver
+ * refuses fails here, before the countdown, so hostapd can do something else.
  */
 static int b67_ac_op_pre_channel_switch(struct ieee80211_hw *hw,
 					struct ieee80211_vif *vif,
@@ -1867,7 +1879,7 @@ static int b67_ac_op_pre_channel_switch(struct ieee80211_hw *hw,
 	struct b67_wl *wl = hw->priv;
 
 	if (vif->type != NL80211_IFTYPE_STATION || !b67_phy_ac_160(wl->chanspec))
-		return 0;
+		return min(b67_ac_chan_check(wl, &ch_switch->chandef), 0);
 	WRITE_ONCE(wl->ac_dev->authorized, false);
 	b67_ac_beacon_forget(wl->ac_dev);
 	return -EOPNOTSUPP;
