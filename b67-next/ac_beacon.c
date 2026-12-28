@@ -75,7 +75,6 @@
 #define B67_AC_SH_COOKIE(idx)	(0x0348 + 2 * (idx))
 #define B67_AC_COOKIE_NONE	0xffff
 #define B67_AC_SH_SSIDLEN(idx)	(0x0368 + (idx))	/* A byte, 0: no BSS */
-#define B67_AC_SSIDLEN_HIDDEN	0x80	/* From rev 130 (beacon.c) */
 #define B67_AC_MMIO_PRETBTT	0x0612
 #define B67_AC_PRETBTT_US	5000
 
@@ -89,15 +88,48 @@ static int b67_ac_tpl_find(struct b67_wl *wl)
 	return cmd & B67_AC_MACCMD_TPL(1) ? -1 : 1;
 }
 
+/*
+ * With several BSSes the microcode takes a name of no bytes as no BSS, and adds
+ * the name's length to the place of the TIM. So a hidden name is sent as zeros
+ * of its length, as hostapd's ignore_broadcast_ssid=2. It may free the skb.
+ */
+static struct sk_buff *b67_ac_beacon_ssid(struct sk_buff *skb,
+					  const struct ieee80211_vif *vif,
+					  u16 *tim)
+{
+	const unsigned int ies = offsetof(struct ieee80211_mgmt,
+					  u.beacon.variable);
+	unsigned int pos, len = vif->cfg.ssid_len;
+	const struct element *ssid;
+
+	ssid = cfg80211_find_elem(WLAN_EID_SSID, skb->data + ies,
+				  skb->len - ies);
+	if (!ssid || ssid->datalen)
+		return skb;
+	pos = ssid->data - skb->data;
+	if (skb_cow_head(skb, len)) {
+		dev_kfree_skb(skb);
+		return NULL;
+	}
+	skb_push(skb, len);
+	memmove(skb->data, skb->data + len, pos);
+	skb->data[pos - 1] = len;
+	memset(skb->data + pos, 0, len);
+	*tim += len;
+	return skb;
+}
+
 /* mac80211's beacon of now, in whole words, and the header of its template */
 static struct sk_buff *b67_ac_beacon_get(struct b67_wl *wl,
-					 struct ieee80211_vif *vif, u8 *hdr,
-					 u16 *tim, unsigned int *len)
+					 struct ieee80211_vif *vif, bool mbss,
+					 u8 *hdr, u16 *tim, unsigned int *len)
 {
 	struct sk_buff *skb;
 	u16 tim_len;
 
 	skb = ieee80211_beacon_get_tim(wl->hw, vif, tim, &tim_len, 0);
+	if (skb && mbss)
+		skb = b67_ac_beacon_ssid(skb, vif, tim);
 	if (!skb)
 		return NULL;
 	*len = skb->len;
@@ -127,7 +159,7 @@ bool b67_ac_beacon_update(struct b67_wl *wl, struct ieee80211_vif *vif)
 
 	if (tpl < 0)
 		return false;
-	skb = b67_ac_beacon_get(wl, vif, hdr, &tim, &len);
+	skb = b67_ac_beacon_get(wl, vif, false, hdr, &tim, &len);
 	if (!skb)
 		return true;
 	b67_tpl_write(wl, B67_AC_TPL(tpl), hdr, sizeof(hdr));
@@ -346,7 +378,7 @@ void b67_ac_mbss_beacons(struct b67_wl *wl, struct ieee80211_vif *const *aps)
 			ieee80211_csa_finish(aps[i], 0);
 			continue;
 		}
-		skb = b67_ac_beacon_get(wl, aps[i], hdr, &tim, &len);
+		skb = b67_ac_beacon_get(wl, aps[i], true, hdr, &tim, &len);
 		if (!skb)
 			return;
 		ssid = cfg80211_find_elem(WLAN_EID_SSID, skb->data + ies,
@@ -360,8 +392,6 @@ void b67_ac_mbss_beacons(struct b67_wl *wl, struct ieee80211_vif *const *aps)
 			return;
 		}
 		first = pos;
-		if (!ssid || !memchr_inv(ssid->data, 0, ssid->datalen))
-			ssid_len |= B67_AC_SSIDLEN_HIDDEN;
 		idx = b67_ac_place(aps[i]);
 		b67_tpl_write(wl, B67_AC_TPL(idx), hdr, sizeof(hdr));
 		b67_tpl_write(wl, B67_AC_TPL(idx) + sizeof(hdr), skb->data,
