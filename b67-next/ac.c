@@ -945,6 +945,16 @@ static bool b67_ac_group_post(struct ieee80211_hw *hw, struct sk_buff_head *q)
 	return true;
 }
 
+/* How many access points have their beacon on */
+static unsigned int b67_ac_aps(const struct b67_ac_dev *m)
+{
+	unsigned int n = 0;
+
+	while (n < B67_AC_BSSES && m->aps[n])
+		n++;
+	return n;
+}
+
 /* Of the mode for several BSSes: the group frames of a DTIM beacon are out */
 static void b67_ac_mbss_group_done(struct b67_wl *wl)
 {
@@ -1360,6 +1370,32 @@ static void b67_ac_op_stop(struct ieee80211_hw *hw, bool suspend)
 	b67_ac_cac_fail(wl);
 }
 
+/* The place of @vif in a list without a gap, or the first free one, or NULL */
+static struct ieee80211_vif **b67_ac_vif_slot(struct ieee80211_vif **list,
+					      const struct ieee80211_vif *vif)
+{
+	unsigned int i;
+
+	for (i = 0; i < B67_AC_BSSES; i++)
+		if (!list[i] || list[i] == vif)
+			return &list[i];
+	return NULL;
+}
+
+/* Out of such a list. Whether it was there */
+static bool b67_ac_vif_del(struct ieee80211_vif **list,
+			   const struct ieee80211_vif *vif)
+{
+	struct ieee80211_vif **slot = b67_ac_vif_slot(list, vif);
+
+	if (!slot || !*slot)
+		return false;
+	for (; slot < &list[B67_AC_BSSES - 1]; slot++)
+		*slot = slot[1];
+	*slot = NULL;
+	return true;
+}
+
 /*
  * One station or access point, its address the one the microcode
  * acknowledges for. With ac_mbss an access point and a second one or a
@@ -1376,24 +1412,21 @@ static int b67_ac_op_add_interface(struct ieee80211_hw *hw,
 
 	if (vif->type == NL80211_IFTYPE_MONITOR)
 		return 0;
+	/* A restart adds the same ones again */
 	if (vif->type == NL80211_IFTYPE_STATION) {
-		if (m->vifs[1])
+		if (m->vifs[1] || (m->mgd && m->mgd != vif))
 			return -EOPNOTSUPP;
 		slot = &m->mgd;
 		other = m->vifs[0];
-	} else if (vif->type != NL80211_IFTYPE_AP) {
-		return -EOPNOTSUPP;
-	} else if (!m->vifs[0] || m->vifs[0] == vif) {
-		slot = &m->vifs[0];
-		other = m->mgd;
-	} else {
-		if (m->mgd)
+	} else if (vif->type == NL80211_IFTYPE_AP) {
+		slot = b67_ac_vif_slot(m->vifs, vif);
+		if (!slot || (slot != m->vifs && m->mgd))
 			return -EOPNOTSUPP;
-		slot = &m->vifs[1];
-		other = m->vifs[0];
+		other = slot == m->vifs ? m->mgd : m->vifs[0];
+	} else {
+		return -EOPNOTSUPP;
 	}
-	/* A restart adds the same ones again */
-	if ((*slot && *slot != vif) || (other && !modparam_ac_mbss))
+	if (other && !modparam_ac_mbss)
 		return -EOPNOTSUPP;
 	if (other && !ether_addr_equal_masked(vif->addr, other->addr,
 					      b67_ac_addr_mask)) {
@@ -1415,16 +1448,10 @@ static void b67_ac_op_remove_interface(struct ieee80211_hw *hw,
 	struct b67_wl *wl = hw->priv;
 	struct b67_ac_dev *m = wl->ac_dev;
 
-	if (vif == m->mgd) {
+	if (vif == m->mgd)
 		m->mgd = NULL;
-	} else if (vif == m->vifs[0]) {
-		m->vifs[0] = m->vifs[1];
-		m->vifs[1] = NULL;
-	} else if (vif == m->vifs[1]) {
-		m->vifs[1] = NULL;
-	} else {
+	else if (!b67_ac_vif_del(m->vifs, vif))
 		return;
-	}
 	b67_ac_radar_check(wl);
 	if (m->up && (m->vifs[0] || m->mgd)) {
 		b67_ac_self_write(wl);
@@ -1436,8 +1463,12 @@ static void b67_ac_op_remove_interface(struct ieee80211_hw *hw,
 
 static bool b67_ac_csa(const struct b67_ac_dev *m)
 {
-	return (m->aps[0] && m->aps[0]->bss_conf.csa_active) ||
-	       (m->aps[1] && m->aps[1]->bss_conf.csa_active);
+	unsigned int i;
+
+	for (i = 0; i < B67_AC_BSSES && m->aps[i]; i++)
+		if (m->aps[i]->bss_conf.csa_active)
+			return true;
+	return false;
 }
 
 /*
@@ -1566,7 +1597,7 @@ static int b67_ac_op_conf_tx(struct ieee80211_hw *hw,
 	if (!wl->ac_dev->up)
 		return 0;
 	/* The microcode has one set of them, the first BSS's */
-	if (vif == wl->ac_dev->vifs[1])
+	if (vif->type == NL80211_IFTYPE_AP && vif != wl->ac_dev->vifs[0])
 		return 0;
 	err = b67_lmac_suspend(wl);
 	if (err)
@@ -1585,18 +1616,20 @@ static int b67_ac_op_start_ap(struct ieee80211_hw *hw,
 			      struct ieee80211_bss_conf *conf)
 {
 	struct b67_wl *wl = hw->priv;
-	struct ieee80211_vif *other = wl->ac_dev->vifs[0];
+	const struct ieee80211_vif *other;
+	unsigned int i;
 
-	if (other == vif)
-		other = wl->ac_dev->vifs[1];
-	/* Also one that is silent: it may send after a channel switch */
-	if (!other || !other->bss_conf.enable_beacon)
-		return 0;
-	/* B67_SHM_SH_DTIMPER holds one for all */
-	if (conf->dtim_period != other->bss_conf.dtim_period) {
-		dev_err(&wl->core->dev, "no second BSS: its DTIM period %u is not the first one's, %u\n",
-			conf->dtim_period, other->bss_conf.dtim_period);
-		return -EINVAL;
+	for (i = 0; i < B67_AC_BSSES && wl->ac_dev->vifs[i]; i++) {
+		other = wl->ac_dev->vifs[i];
+		/* Also one that is silent: it may send after a channel switch */
+		if (other == vif || !other->bss_conf.enable_beacon)
+			continue;
+		/* B67_SHM_SH_DTIMPER holds one for all */
+		if (conf->dtim_period != other->bss_conf.dtim_period) {
+			dev_err(&wl->core->dev, "no second BSS: its DTIM period %u is not the first one's, %u\n",
+				conf->dtim_period, other->bss_conf.dtim_period);
+			return -EINVAL;
+		}
 	}
 	return 0;
 }
@@ -1605,24 +1638,31 @@ static int b67_ac_op_start_ap(struct ieee80211_hw *hw,
 static void b67_ac_ap_list(struct b67_ac_dev *m, struct ieee80211_vif *vif,
 			   bool on)
 {
-	if (on && (!m->aps[0] || m->aps[0] == vif)) {
-		m->aps[0] = vif;
-	} else if (on) {
-		m->aps[1] = vif;
-	} else if (m->aps[0] == vif) {
-		m->aps[0] = m->aps[1];
-		m->aps[1] = NULL;
-	} else if (m->aps[1] == vif) {
-		m->aps[1] = NULL;
-	}
+	struct ieee80211_vif **slot = b67_ac_vif_slot(m->aps, vif);
+
+	if (!on)
+		b67_ac_vif_del(m->aps, vif);
+	else if (slot)
+		*slot = vif;
 }
 
 /* Whether @vif's beacon should be on, but b67_ac_no_cac() kept it off */
-static bool b67_ac_ap_silent(const struct b67_ac_dev *m,
+static bool b67_ac_ap_silent(struct b67_ac_dev *m,
 			     const struct ieee80211_vif *vif)
 {
-	return vif && vif->bss_conf.enable_beacon &&
-	       vif != m->aps[0] && vif != m->aps[1];
+	struct ieee80211_vif **slot = b67_ac_vif_slot(m->aps, vif);
+
+	return vif->bss_conf.enable_beacon && !(slot && *slot);
+}
+
+static bool b67_ac_any_silent(struct b67_ac_dev *m)
+{
+	unsigned int i;
+
+	for (i = 0; i < B67_AC_BSSES && m->vifs[i]; i++)
+		if (b67_ac_ap_silent(m, m->vifs[i]))
+			return true;
+	return false;
 }
 
 static void b67_ac_mbss_irqs(struct b67_wl *wl, bool on)
@@ -1656,7 +1696,7 @@ static int b67_ac_mbss_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 			dev_warn(&wl->core->dev, "group frames of a BSS that stops are still queued\n");
 		b67_ac_mbss_group_done(wl);
 		if (m->aps[0])
-			return b67_ac_mbss_del(wl, vif);
+			return b67_ac_mbss_del(wl, vif, b67_ac_aps(m));
 		b67_ac_bss_stop(wl);
 		if (!m->mbss_on)
 			return 0;
@@ -1692,8 +1732,7 @@ static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 	if (changed & BSS_CHANGED_BEACON_ENABLED) {
 		on = conf->enable_beacon && !b67_ac_no_cac(wl);
 		b67_ac_ap_list(m, vif, on);
-		WRITE_ONCE(m->silent, b67_ac_ap_silent(m, m->vifs[0]) ||
-				      b67_ac_ap_silent(m, m->vifs[1]));
+		WRITE_ONCE(m->silent, b67_ac_any_silent(m));
 		/*
 		 * After a CAC: the channel's calibration, as the firmware
 		 * makes it after the 402 radar polls of its CAC (efw-sweep

@@ -318,8 +318,9 @@ int b67_ac_mbss_add(struct b67_wl *wl, const struct ieee80211_vif *vif,
 	return 0;
 }
 
-/* One of two BSSes stops: the firmware leaves the other one's cells */
-int b67_ac_mbss_del(struct b67_wl *wl, const struct ieee80211_vif *vif)
+/* A BSS stops, @left stay on: the firmware leaves another one's cells */
+int b67_ac_mbss_del(struct b67_wl *wl, const struct ieee80211_vif *vif,
+		    unsigned int left)
 {
 	int err;
 
@@ -327,8 +328,8 @@ int b67_ac_mbss_del(struct b67_wl *wl, const struct ieee80211_vif *vif)
 	if (err)
 		return err;
 	b67_ssid_len(wl, b67_ac_place(vif), 0, 0);
-	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_N_BSS, 1);
-	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_N_BSS2, 1);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_N_BSS, left);
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_N_BSS2, left);
 	b67_lmac_resume(wl);
 	return 0;
 }
