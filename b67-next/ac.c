@@ -136,6 +136,7 @@ struct b67_ac_dev {
 	struct wiphy_work cac_work;
 	/* An AP whose channel had no full CAC: not in aps, nothing is sent */
 	bool silent;
+	int chan_err;		/* Of the last change of the channel */
 	/* With B43_NEXT_B67_160: see b67_ac_tx_160() */
 	bool radar_found;	/* By an AP, since the chanspec */
 	bool authorized;	/* Of a station, as all below */
@@ -1498,12 +1499,33 @@ static int b67_ac_op_config(struct ieee80211_hw *hw, int radio_idx,
 
 	if (changed & IEEE80211_CONF_CHANGE_CHANNEL && hw->conf.chandef.chan) {
 		err = b67_ac_config_chan(wl, &hw->conf.chandef);
-		if (err)
+		wl->ac_dev->chan_err = err;
+		if (err) {
+			/* It can be a radar's channel */
+			if (b67_ac_csa(wl->ac_dev))
+				b67_ac_bss_stop(wl);
 			return err;
+		}
 	}
 	if (changed & IEEE80211_CONF_CHANGE_POWER && wl->ac_dev->up)
 		return b67_ac_set_power(wl);
 	return 0;
+}
+
+/*
+ * mac80211's emulation drops the error of b67_ac_op_config(). With it mac80211
+ * stops the APs, whose radio is still on the old channel.
+ */
+static int b67_ac_op_switch_vif_chanctx(struct ieee80211_hw *hw,
+					struct ieee80211_vif_chanctx_switch *vifs,
+					int n_vifs,
+					enum ieee80211_chanctx_switch_mode mode)
+{
+	struct b67_wl *wl = hw->priv;
+	int err;
+
+	err = ieee80211_emulate_switch_vif_chanctx(hw, vifs, n_vifs, mode);
+	return err ?: wl->ac_dev->chan_err;
 }
 
 static int b67_ac_op_conf_tx(struct ieee80211_hw *hw,
@@ -2059,7 +2081,7 @@ static const struct ieee80211_ops b67_ac_ops = {
 	.add_chanctx		= ieee80211_emulate_add_chanctx,
 	.remove_chanctx		= ieee80211_emulate_remove_chanctx,
 	.change_chanctx		= ieee80211_emulate_change_chanctx,
-	.switch_vif_chanctx	= ieee80211_emulate_switch_vif_chanctx,
+	.switch_vif_chanctx	= b67_ac_op_switch_vif_chanctx,
 	.tx			= b67_ac_op_tx,
 	.wake_tx_queue		= b67_ac_op_wake_tx_queue,
 	.start			= b67_ac_op_start,
