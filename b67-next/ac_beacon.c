@@ -46,6 +46,11 @@
  */
 #define B67_AC_BTSFOFF		0x003a
 #define B67_AC_BTSFOFF_2G	0x0183
+/*
+ * Beside a joined station the TSF can be that of its AP. Then our beacon goes
+ * out this many us before that AP's, not at the same moment
+ */
+#define B67_AC_TBTT_EARLY	25600
 #define B67_AC_HOSTF5_PROBE_REQ	0x8000	/* The microcode keeps them */
 
 /*
@@ -158,24 +163,26 @@ void b67_ac_beacon_chan(struct b67_wl *wl)
 			FIELD_GET(B67_CHANSPEC_SB, wl->chanspec));
 }
 
-/* With a beacon in a template */
-void b67_ac_bss_start(struct b67_wl *wl, const struct ieee80211_bss_conf *conf)
+/* With a beacon in a template. @joined: beside a joined station */
+void b67_ac_bss_start(struct b67_wl *wl, const struct ieee80211_bss_conf *conf,
+		      bool joined)
 {
 	const bool g = b67_chanspec_2g(wl->chanspec);
+	const u16 early = joined ? B67_AC_TBTT_EARLY : 0;
 
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_DTIMPER,
 			conf->dtim_period);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_BEACPHYCTL_AC,
 			g ? B67_AC_BEACPHYCTL_2G : B67_AC_BEACPHYCTL);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_BTSFOFF,
-			g ? B67_AC_BTSFOFF_2G : B67_AC_BTSFOFF);
+			early + (g ? B67_AC_BTSFOFF_2G : B67_AC_BTSFOFF));
 	b67_ac_beacon_chan(wl);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF5,
 			b67_shm_read16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF5) &
 			~B67_AC_HOSTF5_PROBE_REQ);
 
 	/* After an AP's scan the TSF is not 0 */
-	b67_tbtt_next(wl, conf->beacon_int);
+	b67_tbtt_next(wl, conf->beacon_int, early);
 	b67_maskset32(wl, B67_MMIO_MACCTL, ~0, B67_MACCTL_AP);
 }
 

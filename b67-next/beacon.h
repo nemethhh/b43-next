@@ -39,7 +39,7 @@ void b67_write_ssid(struct b67_wl *wl, u8 idx, const u8 *ssid,
 void b67_ssid_len(struct b67_wl *wl, u8 idx, u8 mask, u8 set);
 /* Of the station interface */
 void b67_up_words(struct b67_wl *wl);
-u64 b67_tbtt_next(struct b67_wl *wl, u16 beacon_int);
+u64 b67_tbtt_next(struct b67_wl *wl, u16 beacon_int, u32 early);
 void b67_self_blank(struct b67_wl *wl, bool blank);
 int b67_mgd_add(struct b67_wl *wl, struct ieee80211_vif *vif);
 void b67_mgd_remove(struct b67_wl *wl, struct ieee80211_vif *vif);

@@ -1144,18 +1144,20 @@ static void b67_beacon_first(struct b67_wl *wl)
 
 /*
  * The next TBTT of that interval in TU, a multiple of it, on a MAC that runs:
- * under TBTTHOLD, the TSF kept (ap.md 2.4). Returns its number.
+ * under TBTTHOLD, the TSF kept (ap.md 2.4). Returns its number. The beacon goes
+ * out @early us before it.
  */
-u64 b67_tbtt_next(struct b67_wl *wl, u16 beacon_int)
+u64 b67_tbtt_next(struct b67_wl *wl, u16 beacon_int, u32 early)
 {
 	u32 us = beacon_int * 1024;
 	u64 tsf;
 
 	b67_time_lock(wl);
 	b67_tsf_read(wl, &tsf);
-	tsf = div_u64(tsf, us) + 1;
+	tsf = div_u64(tsf + early, us) + 1;
 	b67_write32(wl, B67_MMIO_TSF_CFP_REP, beacon_int << 16);
-	b67_write32(wl, B67_MMIO_TSF_CFP_START, lower_32_bits(tsf * us));
+	b67_write32(wl, B67_MMIO_TSF_CFP_START,
+		    lower_32_bits(tsf * us - early));
 	b67_time_unlock(wl);
 	return tsf;
 }
@@ -1163,7 +1165,7 @@ u64 b67_tbtt_next(struct b67_wl *wl, u16 beacon_int)
 static void b67_beacon_int(struct b67_wl *wl, u16 beacon_int)
 {
 	wl->ap.beacon_int = beacon_int;
-	b67_tbtt_next(wl, beacon_int);
+	b67_tbtt_next(wl, beacon_int, 0);
 }
 
 /*
@@ -1609,7 +1611,7 @@ static void b67_ap_arrive(struct b67_wl *wl)
 	unsigned int n;
 	u64 tbtt;
 
-	tbtt = b67_tbtt_next(wl, ap->beacon_int);
+	tbtt = b67_tbtt_next(wl, ap->beacon_int, 0);
 	b67_bss_arrive(wl, ap->first, tbtt);
 	for (n = 0; (bss = b67_bss_next_beacons(ap, &n)); n++)
 		b67_bss_arrive(wl, bss, tbtt);
@@ -2966,7 +2968,7 @@ static void b67_mgd_tbtt(struct b67_wl *wl)
 
 	if (!beacon_int)
 		return;
-	b67_tbtt_next(wl, beacon_int);
+	b67_tbtt_next(wl, beacon_int, 0);
 	b67_write16(wl, B67_MMIO_PRETBTT, B67_PRETBTT_STA_US);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_PRETBTT,
 			B67_PRETBTT_STA_US);

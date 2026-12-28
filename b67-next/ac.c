@@ -1632,7 +1632,7 @@ static int b67_ac_mbss_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 		return err;
 	m->mbss_tbtt = READ_ONCE(m->tbtts);
 	b67_ac_mbss_beacons(wl, m->aps);
-	b67_ac_bss_start(wl, conf);
+	b67_ac_bss_start(wl, conf, !is_zero_ether_addr(m->bssid));
 	return 0;
 }
 
@@ -1669,7 +1669,7 @@ static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 					err);
 		} else if (m->aps[0]) {
 			b67_ac_beacon_work(wl->hw->wiphy, &m->beacon.work);
-			b67_ac_bss_start(wl, conf);
+			b67_ac_bss_start(wl, conf, false);
 		} else {
 			b67_ac_bss_stop(wl);
 			ieee80211_purge_tx_queue(wl->hw, &m->group[0]);
