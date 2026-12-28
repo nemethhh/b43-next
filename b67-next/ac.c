@@ -1660,7 +1660,8 @@ static int b67_ac_mbss_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 			return err;
 		b67_ac_mbss_irqs(wl, true);
 	}
-	err = b67_ac_mbss_add(wl, vif, m->aps[1] || m->mgd);
+	/* Only the first interface has a row (b67_ac_self_write()) */
+	err = b67_ac_mbss_add(wl, vif, vif != m->vifs[0] || m->mgd);
 	if (err || m->aps[1])
 		return err;
 	m->mbss_tbtt = READ_ONCE(m->tbtts);

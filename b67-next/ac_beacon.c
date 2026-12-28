@@ -266,7 +266,7 @@ void b67_ac_mbss_addr(struct b67_wl *wl, const struct ieee80211_vif *vif)
 
 /*
  * A BSS's name, before b67_ac_mbss_beacons() has its beacon. The other BSS's
- * beacon stays on. @two: another interface needs b67_ac_mbss_addr().
+ * beacon stays on. @two: it or another interface needs b67_ac_mbss_addr().
  */
 int b67_ac_mbss_add(struct b67_wl *wl, const struct ieee80211_vif *vif,
 		    bool two)
