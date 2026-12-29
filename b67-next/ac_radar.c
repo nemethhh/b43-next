@@ -243,9 +243,10 @@ static bool b67_ac_radar_match(struct b67_ac_radar *r)
 	const struct b43_radar_type *t;
 
 	t = b43_radar_match(&r->match);
+	/* Not at info level: a slow console holds up the report to mac80211 */
 	if (t)
-		dev_info(&r->wl->core->dev, "radar: %s pulses\n",
-			 b43_radar_type_name(t));
+		dev_dbg(&r->wl->core->dev, "radar: %s pulses\n",
+			b43_radar_type_name(t));
 	return t;
 }
 
