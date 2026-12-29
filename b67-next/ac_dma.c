@@ -1446,6 +1446,44 @@ static bool b67_ac_txs_mpdu_acked(const u32 *w, struct sk_buff *skb)
 }
 
 /*
+ * Rates for an MPDU that was lost at all of its rates: one stream and at most
+ * MCS 4, but no faster than the last of them, then down. A client that does not
+ * get fast frames for some tens of ms gets these. brcmsmac also sends its
+ * repeats at a fallback rate (ampdu.c).
+ */
+static void b67_ac_tx_slow_rates(struct ieee80211_tx_info *info)
+{
+	static const u8 steps[] = { 4, 2, 1, 0 };
+	struct ieee80211_tx_rate *rates = info->control.rates;
+	struct ieee80211_tx_rate last = rates[0];
+	unsigned int i, n = 0;
+	u8 mcs;
+
+	for (i = 1; i < IEEE80211_TX_MAX_RATES && rates[i].idx >= 0; i++)
+		last = rates[i];
+	if (last.flags & IEEE80211_TX_RC_VHT_MCS)
+		mcs = ieee80211_rate_get_vht_mcs(&last);
+	else if (last.flags & IEEE80211_TX_RC_MCS)
+		mcs = last.idx % 8;
+	else
+		return;
+	last.flags |= IEEE80211_TX_RC_USE_RTS_CTS;
+	last.count = 1;
+	for (i = 0; i < ARRAY_SIZE(steps); i++) {
+		if (steps[i] > mcs)
+			continue;
+		rates[n] = last;
+		if (last.flags & IEEE80211_TX_RC_VHT_MCS)
+			ieee80211_rate_set_vht(&rates[n], steps[i], 1);
+		else
+			rates[n].idx = steps[i];
+		n++;
+	}
+	if (n < IEEE80211_TX_MAX_RATES)
+		rates[n].idx = -1;
+}
+
+/*
  * The lost MPDUs of an A-MPDU in @fifo again, once, before new frames. With
  * no more in flight than the block ack window, the ones before them in the
  * FIFO do not move the station's window past them.
@@ -1469,6 +1507,7 @@ static void b67_ac_tx_ampdu_retry(struct b67_ac_dma *d,
 		    (key && key != READ_ONCE(s->ptk)))
 			continue;
 		hdr->frame_control |= cpu_to_le16(IEEE80211_FCTL_RETRY);
+		b67_ac_tx_slow_rates(IEEE80211_SKB_CB(skb));
 		if (!__b67_ac_dma_tx(d, sta, skb, fifo))
 			__skb_unlink(skb, done);
 	}
