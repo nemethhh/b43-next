@@ -37,15 +37,16 @@
  * beacon at 160 MHz.
  */
 #define B67_AC_BEACPHYCTL_160	0x00c5
-/* On 2.4 GHz CCK, at 1 Mbit/s: the firmware's (trace A) */
-#define B67_AC_BEACPHYCTL_2G	0x03c4
+/* Of a CCK beacon, at 1 Mbit/s the firmware's (trace A) */
+#define B67_AC_BEACPHYCTL_CCK	0x03c4
 /*
  * From the start of a frame at 6 Mbit/s to its timestamp, in us, as
  * B67_BTSFOFF_OFDM. The init's 0x183 is that of 1 Mbit/s, which the
- * firmware writes on 2.4 GHz (trace A).
+ * firmware writes on 2.4 GHz (trace A). As in the AX part, another rate has
+ * that of its modulation.
  */
 #define B67_AC_BTSFOFF		0x003a
-#define B67_AC_BTSFOFF_2G	0x0183
+#define B67_AC_BTSFOFF_CCK	0x0183
 /*
  * Beside a joined station the TSF can be that of its AP. Then our beacon goes
  * out this many us before that AP's, not at the same moment
@@ -119,10 +120,44 @@ static struct sk_buff *b67_ac_beacon_ssid(struct sk_buff *skb,
 	return skb;
 }
 
+/*
+ * The beacons' rate: on 2.4 GHz the lowest basic one, as mac80211's
+ * (rc_send_low_basicrate()), brcmsmac's and b67_beacon_rate(), else 6 Mbit/s.
+ * One for all BSSes, as there is one PHY control word: @conf is the first's.
+ */
+static u16 b67_ac_beacon_rate(struct b67_wl *wl,
+			      const struct ieee80211_bss_conf *conf)
+{
+	const struct ieee80211_supported_band *band =
+		wl->hw->wiphy->bands[NL80211_BAND_2GHZ];
+
+	if (!b67_chanspec_2g(wl->chanspec))
+		return B67_OFDM_RATE_6MB;
+	return band->bitrates[conf->basic_rates ? __ffs(conf->basic_rates) : 0].hw_value;
+}
+
+static bool b67_ac_beacon_cck(struct b67_wl *wl,
+			      const struct ieee80211_bss_conf *conf)
+{
+	return FIELD_GET(B67_RATE_FORMAT, b67_ac_beacon_rate(wl, conf)) ==
+	       B67_FORMAT_CCK;
+}
+
+/* With each template, whose PLCP header has the rate */
+static void b67_ac_beacon_phyctl(struct b67_wl *wl,
+				 const struct ieee80211_bss_conf *conf)
+{
+	if (b67_chanspec_2g(wl->chanspec))
+		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_BEACPHYCTL_AC,
+				b67_ac_beacon_cck(wl, conf) ?
+				B67_AC_BEACPHYCTL_CCK : B67_AC_BEACPHYCTL);
+}
+
 /* mac80211's beacon of now, in whole words, and the header of its template */
 static struct sk_buff *b67_ac_beacon_get(struct b67_wl *wl,
 					 struct ieee80211_vif *vif, bool mbss,
-					 u8 *hdr, u16 *tim, unsigned int *len)
+					 u16 rate, u8 *hdr, u16 *tim,
+					 unsigned int *len)
 {
 	struct sk_buff *skb;
 	u16 tim_len;
@@ -141,10 +176,7 @@ static struct sk_buff *b67_ac_beacon_get(struct b67_wl *wl,
 	/* It frees the skb when it fails */
 	if (skb_padto(skb, ALIGN(*len, sizeof(u32))))
 		return NULL;
-	put_unaligned_le32(b67_plcp_legacy(*len + FCS_LEN,
-					   b67_chanspec_2g(wl->chanspec) ?
-					   B67_CCK_RATE_1MB : B67_OFDM_RATE_6MB),
-			   hdr);
+	put_unaligned_le32(b67_plcp_legacy(*len + FCS_LEN, rate), hdr);
 	return skb;
 }
 
@@ -159,7 +191,9 @@ bool b67_ac_beacon_update(struct b67_wl *wl, struct ieee80211_vif *vif)
 
 	if (tpl < 0)
 		return false;
-	skb = b67_ac_beacon_get(wl, vif, false, hdr, &tim, &len);
+	skb = b67_ac_beacon_get(wl, vif, false,
+				b67_ac_beacon_rate(wl, &vif->bss_conf), hdr,
+				&tim, &len);
 	if (!skb)
 		return true;
 	b67_tpl_write(wl, B67_AC_TPL(tpl), hdr, sizeof(hdr));
@@ -168,6 +202,7 @@ bool b67_ac_beacon_update(struct b67_wl *wl, struct ieee80211_vif *vif)
 			sizeof(hdr) + tim);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_TPL_LEN(tpl),
 			sizeof(hdr) + len);
+	b67_ac_beacon_phyctl(wl, &vif->bss_conf);
 	b67_maskset32(wl, B67_MMIO_MACCMD, ~0, B67_AC_MACCMD_TPL(tpl));
 	dev_kfree_skb(skb);
 	return true;
@@ -182,10 +217,14 @@ bool b67_ac_beacon_dtim_next(struct b67_wl *wl)
 
 /*
  * PHY control word 1: the primary channel, as in the frames; and word 0, which
- * differs at 160 MHz
+ * differs at 160 MHz, and which b67_phy_ac sets to CCK on another 2.4 GHz
+ * channel. @conf: of the first BSS that is on, or NULL
  */
-void b67_ac_beacon_chan(struct b67_wl *wl)
+void b67_ac_beacon_chan(struct b67_wl *wl,
+			const struct ieee80211_bss_conf *conf)
 {
+	if (conf)
+		b67_ac_beacon_phyctl(wl, conf);
 	if (IS_ENABLED(CONFIG_B43_NEXT_B67_160) &&
 	    !b67_chanspec_2g(wl->chanspec))
 		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_BEACPHYCTL_AC,
@@ -195,20 +234,29 @@ void b67_ac_beacon_chan(struct b67_wl *wl)
 			FIELD_GET(B67_CHANSPEC_SB, wl->chanspec));
 }
 
+/* What the timestamp is ahead of the TSF. @joined: beside a joined station */
+void b67_ac_beacon_tsf(struct b67_wl *wl, const struct ieee80211_bss_conf *conf,
+		       bool joined)
+{
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_BTSFOFF,
+			(joined ? B67_AC_TBTT_EARLY : 0) +
+			(b67_ac_beacon_cck(wl, conf) ? B67_AC_BTSFOFF_CCK :
+						       B67_AC_BTSFOFF));
+}
+
 /* With a beacon in a template. @joined: beside a joined station */
 void b67_ac_bss_start(struct b67_wl *wl, const struct ieee80211_bss_conf *conf,
 		      bool joined)
 {
-	const bool g = b67_chanspec_2g(wl->chanspec);
 	const u16 early = joined ? B67_AC_TBTT_EARLY : 0;
 
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_DTIMPER,
 			conf->dtim_period);
-	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_BEACPHYCTL_AC,
-			g ? B67_AC_BEACPHYCTL_2G : B67_AC_BEACPHYCTL);
-	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_BTSFOFF,
-			early + (g ? B67_AC_BTSFOFF_2G : B67_AC_BTSFOFF));
-	b67_ac_beacon_chan(wl);
+	if (!b67_chanspec_2g(wl->chanspec))
+		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_BEACPHYCTL_AC,
+				B67_AC_BEACPHYCTL);
+	b67_ac_beacon_tsf(wl, conf, joined);
+	b67_ac_beacon_chan(wl, conf);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF5,
 			b67_shm_read16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF5) &
 			~B67_AC_HOSTF5_PROBE_REQ);
@@ -379,7 +427,9 @@ void b67_ac_mbss_beacons(struct b67_wl *wl, struct ieee80211_vif *const *aps)
 			ieee80211_csa_finish(aps[i], 0);
 			continue;
 		}
-		skb = b67_ac_beacon_get(wl, aps[i], true, hdr, &tim, &len);
+		skb = b67_ac_beacon_get(wl, aps[i], true,
+					b67_ac_beacon_rate(wl, &aps[0]->bss_conf),
+					hdr, &tim, &len);
 		if (!skb)
 			return;
 		ssid = cfg80211_find_elem(WLAN_EID_SSID, skb->data + ies,
@@ -401,6 +451,7 @@ void b67_ac_mbss_beacons(struct b67_wl *wl, struct ieee80211_vif *const *aps)
 				sizeof(hdr) + len);
 		b67_ssid_len(wl, idx, 0, ssid_len);
 		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_TIMBPOS, pos);
+		b67_ac_beacon_phyctl(wl, &aps[0]->bss_conf);
 		dev_kfree_skb(skb);
 	}
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_N_BSS, i);

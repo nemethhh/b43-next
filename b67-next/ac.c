@@ -186,13 +186,21 @@ static struct ieee80211_rate b67_ac_rates[] = {
 
 /* CCK's 1, 2, 5.5 and 11 Mbit/s, then those of b67_ac_rates[] */
 static struct ieee80211_rate b67_ac_rates_2g[] = {
-	{ .bitrate = 10 },
-	{ .bitrate = 20, .flags = IEEE80211_RATE_SHORT_PREAMBLE },
-	{ .bitrate = 55, .flags = IEEE80211_RATE_SHORT_PREAMBLE },
-	{ .bitrate = 110, .flags = IEEE80211_RATE_SHORT_PREAMBLE },
-	{ .bitrate = 60 }, { .bitrate = 90 }, { .bitrate = 120 },
-	{ .bitrate = 180 }, { .bitrate = 240 }, { .bitrate = 360 },
-	{ .bitrate = 480 }, { .bitrate = 540 },
+	{ .bitrate = 10, .hw_value = B67_CCK_RATE_1MB },
+	{ .bitrate = 20, .hw_value = B67_CCK_RATE_2MB,
+	  .flags = IEEE80211_RATE_SHORT_PREAMBLE },
+	{ .bitrate = 55, .hw_value = B67_CCK_RATE_5MB,
+	  .flags = IEEE80211_RATE_SHORT_PREAMBLE },
+	{ .bitrate = 110, .hw_value = B67_CCK_RATE_11MB,
+	  .flags = IEEE80211_RATE_SHORT_PREAMBLE },
+	{ .bitrate = 60, .hw_value = B67_OFDM_RATE_6MB },
+	{ .bitrate = 90, .hw_value = B67_OFDM_RATE_9MB },
+	{ .bitrate = 120, .hw_value = B67_OFDM_RATE_12MB },
+	{ .bitrate = 180, .hw_value = B67_OFDM_RATE_18MB },
+	{ .bitrate = 240, .hw_value = B67_OFDM_RATE_24MB },
+	{ .bitrate = 360, .hw_value = B67_OFDM_RATE_36MB },
+	{ .bitrate = 480, .hw_value = B67_OFDM_RATE_48MB },
+	{ .bitrate = 540, .hw_value = B67_OFDM_RATE_54MB },
 };
 
 static ushort modparam_ac_chanspec[2];
@@ -1132,7 +1140,8 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 		/* A switch starts them where they were */
 		if (init)
 			b67_phy_ac_tpc_start_target(wl);
-		b67_ac_beacon_chan(wl);
+		b67_ac_beacon_chan(wl, wl->ac_dev->aps[0] ?
+				       &wl->ac_dev->aps[0]->bss_conf : NULL);
 	}
 	if (wl->ac_dev->vifs[0] || wl->ac_dev->mgd)
 		b67_ac_self_write(wl);
@@ -1778,6 +1787,10 @@ static void b67_ac_ap_changed(struct b67_wl *wl, struct ieee80211_vif *vif,
 		/* Off since a channel switch */
 		if (!conf->csa_active)
 			b67_maskset32(wl, B67_MMIO_MACCTL, ~0, B67_MACCTL_AP);
+	} else if (changed & BSS_CHANGED_BASIC_RATES && vif == m->aps[0]) {
+		/* hostapd gives them after its start: the beacons' rate */
+		b67_ac_beacon_work(wl->hw->wiphy, &m->beacon.work);
+		b67_ac_beacon_tsf(wl, conf, !is_zero_ether_addr(m->bssid));
 	}
 }
 
