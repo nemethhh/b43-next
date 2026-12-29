@@ -1128,6 +1128,10 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 		/* The init lets the microcode answer probe requests again */
 		if (wl->ac_dev->mbss_on)
 			b67_ac_mbss_no_probe_resp(wl);
+		/* The init clears it. Without it no beacon of the AP comes */
+		if (!is_zero_ether_addr(wl->ac_dev->bssid))
+			b67_amt_write(wl, B67_AMT_BSSID, wl->ac_dev->bssid,
+				      B67_AMT_F_BSSID_STA);
 		wl->ac_dev->cal_due = true;
 		wl->ac_dev->cal_160 = false;
 		/* The init clears the interrupt mask */
