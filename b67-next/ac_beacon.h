@@ -37,6 +37,7 @@ void b67_ac_bss_start(struct b67_wl *wl,
 		      const struct ieee80211_bss_conf *conf,
 		      bool joined);
 void b67_ac_bss_stop(struct b67_wl *wl);
+void b67_ac_mbss_no_probe_resp(struct b67_wl *wl);
 int b67_ac_mbss_start(struct b67_wl *wl, struct b67_ac_mbss *m);
 int b67_ac_mbss_stop(struct b67_wl *wl, const struct b67_ac_mbss *m);
 void b67_ac_mbss_addr(struct b67_wl *wl, const struct ieee80211_vif *vif);

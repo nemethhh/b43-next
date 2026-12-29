@@ -271,6 +271,12 @@ void b67_ac_bss_stop(struct b67_wl *wl)
 	b67_maskset32(wl, B67_MMIO_MACCTL, ~B67_MACCTL_AP, 0);
 }
 
+/* The mode has no template for the microcode's probe responses */
+void b67_ac_mbss_no_probe_resp(struct b67_wl *wl)
+{
+	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_PRMAXTIME, 1);
+}
+
 /*
  * Into the mode, before the first BSS's beacon. The order of the cells is the
  * firmware's. hostapd answers the probe requests, as without the mode. But in
@@ -296,7 +302,7 @@ int b67_ac_mbss_start(struct b67_wl *wl, struct b67_ac_mbss *m)
 	for (i = 0; i < ETH_ALEN; i += 2)
 		b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_BSS_ADDR + i, 0);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_GROUP, 0);
-	b67_shm_write16(wl, B67_SHM_SHARED, B67_AC_SH_PRMAXTIME, 1);
+	b67_ac_mbss_no_probe_resp(wl);
 	b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF1,
 			b67_shm_read16(wl, B67_SHM_SHARED, B67_SHM_SH_HOSTF1) |
 			B67_AC_HOSTF1_MBSS);

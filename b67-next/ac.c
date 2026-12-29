@@ -1125,6 +1125,9 @@ static int b67_ac_set_chanspec(struct b67_wl *wl, u16 chanspec)
 		b67_ac_phy_reset(wl->core, chanspec);
 		err = b67_phy_ac_init_chanspec(wl, chanspec);
 		b67_shm_write16(wl, B67_SHM_SHARED, B67_SHM_SH_CHAN, chanspec);
+		/* The init lets the microcode answer probe requests again */
+		if (wl->ac_dev->mbss_on)
+			b67_ac_mbss_no_probe_resp(wl);
 		wl->ac_dev->cal_due = true;
 		wl->ac_dev->cal_160 = false;
 		/* The init clears the interrupt mask */
