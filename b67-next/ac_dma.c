@@ -2279,7 +2279,7 @@ static int b67_ac_log_open(struct inode *inode, struct file *file)
 		l->n -= k;
 		/* Drops come after all records kept: see b67_ac_log_rec() */
 		if (!l->n) {
-			snap->dropped = l->dropped;
+			snap->dropped += l->dropped;
 			l->dropped = 0;
 		}
 		spin_unlock_bh(&l->lock);
