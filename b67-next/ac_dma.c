@@ -94,6 +94,7 @@
 #define  B67_AC_RXS1_KEY	0x07E0	/* The key's entry */
 #define  B67_AC_RXS2_AMSDU	0x0001	/* The last piece of an A-MSDU */
 #define  B67_AC_RXPC_FIRST	0x0002
+#define  B67_AC_RXPC_PAD	0x0008	/* As B67_AC_RXS1_PAD */
 #define  B67_AC_RXPC_NUM	0xff00
 #define  B67_AC_PHY0_RSSI	0x0020	/* The RSSI and subband bytes are valid */
 #define  B67_AC_PHY0_FTYPE	0x0003
@@ -1927,6 +1928,7 @@ static struct sk_buff *b67_ac_rx_piece(struct b67_ac_rxq *q,
 	const u16 info = get_unaligned_le16(skb->data + B67_AC_RXH_PHY0);
 	const bool last = !skb->data[B67_AC_RXH_PIECE];
 	struct sk_buff *head = q->amsdu;
+	u16 s1;
 	int need;
 
 	if (!last && info & B67_AC_RXPC_FIRST) {
@@ -1939,8 +1941,15 @@ static struct sk_buff *b67_ac_rx_piece(struct b67_ac_rxq *q,
 	if (!head || skb->len < B67_AC_RXHDR_LEN + B67_AC_RX_PAD ||
 	    (!last && FIELD_GET(B67_AC_RXPC_NUM, info) != q->pieces))
 		goto drop;
-	if (last)
+	if (last) {
+		/* The first piece has no pad with 4 addresses, the last one has */
+		s1 = get_unaligned_le16(skb->data + B67_AC_RXH_STATUS1);
+		if (!(get_unaligned_le16(head->data + B67_AC_RXH_PHY0) &
+		      B67_AC_RXPC_PAD))
+			s1 &= ~B67_AC_RXS1_PAD;
 		memcpy(head->data, skb->data, B67_AC_RXHDR_LEN);
+		put_unaligned_le16(s1, head->data + B67_AC_RXH_STATUS1);
+	}
 	skb_pull(skb, B67_AC_RXHDR_LEN + B67_AC_RX_PAD);
 	need = skb->len - skb_tailroom(head);
 	if (need > 0 && pskb_expand_head(head, 0, need, GFP_ATOMIC))
