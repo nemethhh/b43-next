@@ -899,7 +899,8 @@ void b67_radio_20693_defaults(struct b67_wl *wl)
 
 /*
  * Inference: the calibration of each RF core's PMU LDOs: started on every
- * core, polled on core 0 and read once on the others.
+ * core, then polled on each. A core whose start bit is cleared before its
+ * done bit is set keeps the default trim.
  */
 static void b67_radio_20693_ldo_cal(struct b67_wl *wl)
 {
@@ -946,10 +947,7 @@ static void b67_radio_20693_ldo_cal(struct b67_wl *wl)
 	for_each_core(co)
 		b67_radio_set(wl, 0x084 + co, 0x4000);
 	for_each_core(co) {
-		if (co)
-			b67_radio_read(wl, 0x083 + co);
-		else
-			b67_phy_ac_radio_poll(wl, 0x083, 0x0001, 0x0001);
+		b67_phy_ac_radio_poll(wl, 0x083 + co, 0x0001, 0x0001);
 		b67_radio_clear(wl, 0x084 + co, 0x4000);
 	}
 	for_each_core(co)
