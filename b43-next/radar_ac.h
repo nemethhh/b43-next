@@ -89,6 +89,8 @@ struct b43_radar {
 	unsigned int need_pct;
 	/* Leave out the starts of Wi-Fi frames, see b43_radar_frame(). */
 	bool skip_frames;
+	/* No train of pulses beside long tones only, see b43_radar_toned(). */
+	bool skip_toned;
 	/* Take a train's interval from any two of its pulses. */
 	bool any_pair;
 	/*

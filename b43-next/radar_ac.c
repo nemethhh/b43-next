@@ -290,6 +290,44 @@ static bool b43_radar_alike(const struct b43_radar_pulse *p,
 }
 
 /*
+ * Whether the i-th newest pulse stands within a radar's shortest interval of
+ * a tone longer than any of its pulses. Some of an MT7925 station's joins and
+ * leaves come with such tones: 47 us each, 10 MHz apart, with pulses of
+ * 0.5-2 us between them that matched ETSI 1. mt76x02_dfs_check_event() drops
+ * an event soon after a long one, too.
+ */
+#define B43_RADAR_TONE_WIDTH	B43_RADAR_WHI(300)
+#define B43_RADAR_TONE_NEAR	B43_RADAR_US(250)
+/* The longest width of an entry of the BCM4366c0. */
+#define B43_RADAR_WIDTH_MAX	B43_RADAR_US(103)
+
+static bool b43_radar_toned(const struct b43_radar *r, unsigned int i)
+{
+	const struct b43_radar_pulse *p = b43_radar_hist(r, i);
+	unsigned int j;
+
+	for (j = i; j > 0; j--) {
+		const struct b43_radar_pulse *q = b43_radar_hist(r, j - 1);
+
+		if (q->ts - p->ts > B43_RADAR_TONE_NEAR)
+			break;
+		if (q->width > B43_RADAR_TONE_WIDTH)
+			return true;
+	}
+	for (j = i + 1; j < r->n; j++) {
+		const struct b43_radar_pulse *q = b43_radar_hist(r, j);
+		u32 d = p->ts - q->ts;
+
+		if (d > B43_RADAR_TONE_NEAR + B43_RADAR_WIDTH_MAX)
+			break;
+		if (q->width > B43_RADAR_TONE_WIDTH &&
+		    d <= B43_RADAR_TONE_NEAR + q->width * B43_RADAR_WIDTH_TICKS)
+			return true;
+	}
+	return false;
+}
+
+/*
  * Whether the pulses at interval pri up to the newest are a train of type t.
  * Pulses of a busy network are at even distances now and then. So where a
  * chip has its own, lower share of the counts:
@@ -298,6 +336,7 @@ static bool b43_radar_alike(const struct b43_radar_pulse *p,
  *   it, times the intervals of the type: the check of ath's
  *   pseq_handler_check_detection() (dfs_pri_detector.c);
  * - at least half of the places of 3 or 4 pulses have one.
+ * With skip_toned, one pulse of the train must be away from long tones.
  */
 static bool b43_radar_train(const struct b43_radar *r,
 			    const struct b43_radar_type *t, u32 pri)
@@ -307,6 +346,7 @@ static bool b43_radar_train(const struct b43_radar *r,
 	const struct b43_radar_pulse *p = b43_radar_hist(r, 0);
 	u32 span = B43_RADAR_US((u32)t->burst_ms * 1000) + B43_RADAR_TOL;
 	unsigned int i, count = 1, count_falses = 0, alike = 1;
+	bool lone = !r->skip_toned || !b43_radar_toned(r, 0);
 	u32 last = 0;
 
 	for (i = 1; i < r->n; i++) {
@@ -329,7 +369,9 @@ static bool b43_radar_train(const struct b43_radar *r,
 		count++;
 		if (any || b43_radar_alike(p, q))
 			alike++;
-		if (alike < need && count <= need)
+		if (!lone)
+			lone = !b43_radar_toned(r, i);
+		if ((alike < need && count <= need) || !lone)
 			continue;
 		if (!r->need_pct)
 			return true;

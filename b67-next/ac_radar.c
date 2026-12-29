@@ -458,6 +458,7 @@ struct b67_ac_radar *b67_ac_radar_alloc(struct b67_wl *wl)
 	r->match.min_width = 2;
 	r->match.need_pct = 60;
 	r->match.skip_frames = true;
+	r->match.skip_toned = true;
 	r->match.any_pair = true;
 	/* 12 ms on the AP-344 at a client's join; less lost test bursts */
 	r->match.max_trains = 8000;
