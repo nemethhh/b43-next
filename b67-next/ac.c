@@ -69,11 +69,13 @@
 #define B67_AC_160_BEACON	(HZ / 2)
 
 /*
- * The microcode's beamforming block: its address in words at 0x00b0, slot 0
- * at 0x38 into it, as the chip's own firmware fills it for a beamformee
+ * The microcode's beamforming block: its address in words at 0x00b0, the
+ * slots from 0x38 on, as the chip's own firmware fills them for beamformees
  */
 #define B67_AC_SH_TXBF_BLK	0x00b0
 #define B67_AC_TXBF_SLOT0	0x38
+#define B67_AC_TXBF_SLOT_LEN	0x20
+#define B67_AC_TXBF_SLOTS	2	/* No trace has more in use */
 /* Of word 0: a report is there. The firmware clears it when a client leaves */
 #define B67_AC_TXBF_W0_REPORT	0x0100
 /* With the microcode's own 0x001d there is no sounding */
@@ -125,7 +127,7 @@ struct b67_ac_dev {
 	unsigned int irqs_seen;	/* Of them, at the watchdog's last tick */
 	bool irq_on;
 	bool cal_due;		/* No calibration since the PHY's init */
-	struct ieee80211_sta *bfee;	/* In slot 0 */
+	struct ieee80211_sta *bfee[B67_AC_TXBF_SLOTS];	/* In the beam slots */
 	struct ieee80211_sta *ps_sta;	/* In object select 7 */
 	struct wiphy_work ps_work;
 	struct wiphy_delayed_work rekey_work;
@@ -210,7 +212,7 @@ MODULE_PARM_DESC(ac_chanspec, "BCM4366c0: the first chanspec of each bus, and wi
 
 static bool modparam_ac_txbf = true;
 module_param_named(ac_txbf, modparam_ac_txbf, bool, 0444);
-MODULE_PARM_DESC(ac_txbf, "BCM4366c0: beamform to one VHT beamformee, if the VASIP files are there (default on)");
+MODULE_PARM_DESC(ac_txbf, "BCM4366c0: beamform to two VHT beamformees, if the VASIP files are there (default on)");
 
 static bool modparam_ac_mbss;
 module_param_named(ac_mbss, modparam_ac_mbss, bool, 0444);
@@ -685,6 +687,7 @@ static void b67_ac_group_purge(struct b67_wl *wl)
 static void b67_ac_down(struct b67_wl *wl)
 {
 	struct b67_ac_dev *m = wl->ac_dev;
+	unsigned int i;
 
 	if (!m->up)
 		return;
@@ -711,10 +714,12 @@ static void b67_ac_down(struct b67_wl *wl)
 	bcmn_core_disable(wl->core, 0);
 	b67_ac_dma_stop(m->dma);
 	wl->state = 0;
-	/* A restart authorizes the beamformee again */
-	if (m->bfee)
-		WRITE_ONCE(((struct b67_ac_sta *)m->bfee->drv_priv)->bfm, false);
-	m->bfee = NULL;
+	/* A restart authorizes the beamformees again */
+	for (i = 0; i < B67_AC_TXBF_SLOTS; i++) {
+		if (m->bfee[i])
+			WRITE_ONCE(((struct b67_ac_sta *)m->bfee[i]->drv_priv)->beam, 0);
+		m->bfee[i] = NULL;
+	}
 	m->ps_sta = NULL;
 	WRITE_ONCE(m->authorized, false);
 	b67_ac_beacon_forget(m);
@@ -1834,24 +1839,29 @@ static int b67_ac_op_ampdu_action(struct ieee80211_hw *hw,
 }
 
 /*
- * Slot 0 for an authorized VHT beamformee of the AP: the microcode then
- * sounds it and takes its report. Not the firmware's 0x1000 in the word of
- * the station's address match row: it made no difference.
+ * A free slot for an authorized VHT beamformee of the AP: the microcode then
+ * sounds it and takes its report. A station without a key has no row that
+ * could name slot 1 (b67_ac_key_beam()), so it gets slot 0 only.
  */
 static void b67_ac_txbf_link(struct b67_wl *wl, struct ieee80211_vif *vif,
 			     struct ieee80211_sta *sta)
 {
+	struct b67_ac_sta *s = (void *)sta->drv_priv;
 	struct b67_ac_dev *m = wl->ac_dev;
+	unsigned int slots = s->ptk ? B67_AC_TXBF_SLOTS : 1;
+	unsigned int i = 0;
 	u16 slot;
 
-	if (!m->up || m->bfee ||
+	while (i < slots && m->bfee[i])
+		i++;
+	if (!m->up || s->beam || i == slots ||
 	    vif->type != NL80211_IFTYPE_AP ||
 	    !(sta->deflink.vht_cap.cap &
 	      IEEE80211_VHT_CAP_SU_BEAMFORMEE_CAPABLE) ||
 	    b67_lmac_suspend(wl))
 		return;
 	slot = 2 * b67_shm_read16(wl, B67_SHM_SHARED, B67_AC_SH_TXBF_BLK) +
-	       B67_AC_TXBF_SLOT0;
+	       B67_AC_TXBF_SLOT0 + i * B67_AC_TXBF_SLOT_LEN;
 	/* Not the report of the slot's last station */
 	b67_shm_write16(wl, B67_SHM_SHARED, slot,
 			b67_shm_read16(wl, B67_SHM_SHARED, slot) &
@@ -1859,9 +1869,11 @@ static void b67_ac_txbf_link(struct b67_wl *wl, struct ieee80211_vif *vif,
 	b67_shm_write16(wl, B67_SHM_SHARED, slot + 8, B67_AC_TXBF_W4);
 	b67_shm_write16(wl, B67_SHM_SHARED, slot + 10, B67_AC_TXBF_W5);
 	b67_shm_write16(wl, B67_SHM_SHARED, slot + 12, B67_AC_TXBF_W6);
+	m->bfee[i] = sta;
+	WRITE_ONCE(s->beam, i + 1);
+	if (s->ptk)
+		b67_ac_key_beam(wl, sta, s->ptk);
 	b67_lmac_resume(wl);
-	m->bfee = sta;
-	WRITE_ONCE(((struct b67_ac_sta *)sta->drv_priv)->bfm, true);
 }
 
 static void b67_ac_txbf_next(void *data, struct ieee80211_sta *sta)
@@ -1874,16 +1886,16 @@ static void b67_ac_txbf_next(void *data, struct ieee80211_sta *sta)
 
 /*
  * Without the beamformed frames the microcode does not sound the slot. The
- * first beamformee that is still there takes it.
+ * first beamformee that is still there without one takes it.
  */
 static void b67_ac_txbf_unlink(struct b67_wl *wl, struct ieee80211_sta *sta)
 {
-	struct b67_ac_dev *m = wl->ac_dev;
+	struct b67_ac_sta *s = (void *)sta->drv_priv;
 
-	if (m->bfee != sta)
+	if (!s->beam)
 		return;
-	WRITE_ONCE(((struct b67_ac_sta *)sta->drv_priv)->bfm, false);
-	m->bfee = NULL;
+	wl->ac_dev->bfee[s->beam - 1] = NULL;
+	WRITE_ONCE(s->beam, 0);
 	ieee80211_iterate_stations_mtx(wl->hw, b67_ac_txbf_next, wl);
 }
 

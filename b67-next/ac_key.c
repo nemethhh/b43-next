@@ -23,6 +23,11 @@
 #define B67_AC_SH_KEYW_PTR	0x0030
 #define B67_AC_KEYW_ROWS	4
 
+/* The address of the rows' second word each, in halfwords */
+#define B67_AC_SH_ROWW_PTR	0x002e
+#define B67_AC_ROWW_BEAM	0x1000	/* On each row of a beamformee */
+#define B67_AC_ROWW_BEAM_SLOT	GENMASK(7, 4)
+
 static void b67_ac_key_word(struct b67_wl *wl,
 			    const struct ieee80211_key_conf *key, u16 word)
 {
@@ -33,6 +38,22 @@ static void b67_ac_key_word(struct b67_wl *wl,
 	else
 		i += key->keyidx;
 	b67_shm_write16(wl, B67_SHM_SHARED, 2 * i, word);
+}
+
+/*
+ * The station's beam slot, in the word of its key's row. The firmware's
+ * second beamformee has slot 1 in it (trace of 10.28.2).
+ */
+void b67_ac_key_beam(struct b67_wl *wl, const struct ieee80211_sta *sta,
+		     const struct ieee80211_key_conf *key)
+{
+	const struct b67_ac_sta *s = (const void *)sta->drv_priv;
+	u16 word = b67_shm_read16(wl, B67_SHM_SHARED, B67_AC_SH_ROWW_PTR) +
+		   B67_AC_KEY_SLOT(key->hw_key_idx);
+
+	b67_shm_write16(wl, B67_SHM_SHARED, 2 * word, !s->beam ? 0 :
+			B67_AC_ROWW_BEAM |
+			FIELD_PREP(B67_AC_ROWW_BEAM_SLOT, s->beam - 1));
 }
 
 /* The row that a station's last key left */
@@ -103,6 +124,7 @@ int b67_ac_key_set(struct b67_wl *wl, struct b67_ac_dma *dma,
 	if (pairwise) {
 		b67_ac_key_forget(wl, sta->addr);
 		b67_amt_write(wl, slot, sta->addr, B67_AMT_F_KEY);
+		b67_ac_key_beam(wl, sta, key);
 	}
 
 	key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV |

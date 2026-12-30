@@ -145,6 +145,7 @@
 #define B67_AC_TXP2_NSS		GENMASK(6, 4)	/* Streams - 1 */
 #define B67_AC_FBW_INFO		0x0003
 #define B67_AC_RTS_CTS		0x0020
+#define B67_AC_RTS_BEAM		GENMASK(15, 12)	/* The beam slot, as b43's */
 /* RTS/CTS control: an RTS before the frame, at an OFDM rate, as b43's AC */
 #define  B67_AC_RTS_OFDM	0x0001
 #define  B67_AC_RTS_USE_RTS	0x0004
@@ -845,14 +846,14 @@ static void b67_ac_txh_rates(struct b67_wl *wl, struct b67_ac_txh *h,
 }
 
 /*
- * The VHT rates of a frame to the beamformee, as the firmware with txbf 1,
+ * The VHT rates of a frame to a beamformee, as the firmware with txbf 1,
  * but only those at the station's full width in the channel. The microcode
  * sounds the station only with such frames, at the frame's width (the report
  * in PHY 0x0440). After a sounding at 20 or 40 MHz on an 80 MHz channel, the
  * 80 MHz frames failed until the next sounding at 80 MHz.
  */
 static void b67_ac_txh_bfm(struct b67_wl *wl, struct b67_ac_txh *h,
-			   const struct ieee80211_sta *sta)
+			   const struct ieee80211_sta *sta, unsigned int slot)
 {
 	const unsigned int bw = min_t(unsigned int,
 				      b67_chanspec_bw(wl->chanspec),
@@ -866,8 +867,11 @@ static void b67_ac_txh_bfm(struct b67_wl *wl, struct b67_ac_txh *h,
 	for (i = 0; i < B67_AC_TX_RATES_MAX; i++) {
 		phy0 = le16_to_cpu(h->rate[i].phy_ctl[0]);
 		if ((phy0 & B67_AC_TXP0_VHT) == B67_AC_TXP0_VHT &&
-		    FIELD_GET(B67_AC_TXP0_BW, phy0) == bw)
+		    FIELD_GET(B67_AC_TXP0_BW, phy0) == bw) {
 			h->rate[i].phy_ctl[0] |= cpu_to_le16(B67_AC_TXP0_BFM);
+			h->rate[i].rts_cts_ctl |=
+				cpu_to_le16(FIELD_PREP(B67_AC_RTS_BEAM, slot));
+		}
 	}
 }
 
@@ -966,7 +970,7 @@ static void b67_ac_txh_fill(struct b67_ac_dma *d,
 	unsigned int mpdu = skb->len;
 	struct b67_ac_txh *h;
 	u16 macl = B67_AC_TXC_STMSDU;
-	u8 *toe;
+	u8 *toe, beam;
 
 	if (!(info->flags & IEEE80211_TX_CTL_NO_ACK)) {
 		macl |= B67_AC_TXC_IACK;
@@ -989,8 +993,9 @@ static void b67_ac_txh_fill(struct b67_ac_dma *d,
 	if (!ieee80211_is_ctl(hdr->frame_control))
 		h->seq = hdr->seq_ctrl;
 	b67_ac_txh_rates(d->wl, h, sta, info, mpdu + FCS_LEN);
-	if (sta && READ_ONCE(((const struct b67_ac_sta *)sta->drv_priv)->bfm))
-		b67_ac_txh_bfm(d->wl, h, sta);
+	beam = sta ? READ_ONCE(((const struct b67_ac_sta *)sta->drv_priv)->beam) : 0;
+	if (beam)
+		b67_ac_txh_bfm(d->wl, h, sta, beam - 1);
 	if (win)
 		b67_ac_txh_ampdu(h, sta, win);
 
