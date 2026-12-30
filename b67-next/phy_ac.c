@@ -1769,8 +1769,8 @@ struct b67_phy_ac_agc {
 	u16 r06dc, r06dd;
 	u16 rfseq_f9, rfseq_f6;
 	u16 r06de, r06df, r06e0, r06e4, r06e2;
-	/* Of 2.4 GHz: radio 0x0c3, in place of 5 GHz's 0x0b6 */
-	u16 radio_0c3;
+	/* Of 2.4 GHz, at 20 and 40 MHz: radio 0x0c3, in place of 5 GHz's 0x0b6 */
+	u16 radio_0c3[2];
 	/* 0x06e2 and 0x06e4 from the board's rx gains, see b67_phy_ac_agc_clip() */
 	bool clip_board;
 };
@@ -1808,7 +1808,8 @@ static const struct b67_phy_ac_agc b67_phy_ac_agcs[2][2] = {
 		.r06dc = 0x0398, .r06dd = 0x4204,
 		.rfseq_f9 = 0x41cc, .rfseq_f6 = 0x0064,
 		.r06de = 0x0386, .r06df = 0x1204, .r06e0 = 0x0382,
-		.r06e4 = 0x0386, .r06e2 = 0x0386, .radio_0c3 = 0x0000,
+		.r06e4 = 0x0386, .r06e2 = 0x0386,
+		.radio_0c3 = { 0x0000, 0x0002 },
 	}, {
 		.r0730 = 0x0010,
 		.gain_010 = b67_actab2g_44_010, .bits_010 = b67_actab_45_010,
@@ -1818,7 +1819,8 @@ static const struct b67_phy_ac_agc b67_phy_ac_agcs[2][2] = {
 		.r06dc = 0x03a8, .r06dd = 0x2204,
 		.rfseq_f9 = 0x41d4, .rfseq_f6 = 0x0062,
 		.r06de = 0x0128, .r06df = 0x0204, .r06e0 = 0x00a4,
-		.r06e4 = 0x00a8, .r06e2 = 0x00a8, .radio_0c3 = 0x0006,
+		.r06e4 = 0x00a8, .r06e2 = 0x00a8,
+		.radio_0c3 = { 0x0006, 0x0000 },
 		.clip_board = true,
 	},
 	},
@@ -2046,7 +2048,7 @@ static void b67_phy_ac_agc_core(struct b67_wl *wl,
 	b67_phy_rmw(wl, 0x06ee + co, 0x0004, r06ee);
 	if (wl->ac.band_2g)
 		b67_radio_rmw(wl, 0x0c3 + core * B67_RADIO_20693_CORE_STRIDE,
-			      0x0006, p->radio_0c3);
+			      0x0006, p->radio_0c3[t->mhz == 40]);
 	else
 		b67_radio_rmw(wl, 0x0b6 + core * B67_RADIO_20693_CORE_STRIDE,
 			      0x0030, radio_0b6);
@@ -2221,7 +2223,8 @@ static void b67_phy_ac_agc(struct b67_wl *wl, const struct b67_phy_ac_tune *t)
 			       t->rbw->radio_0b6);
 	b67_phy_ac_agc_copy(wl, t);
 	b67_phy_ac_agc_gains(wl, &p[1]);
-	b67_phy_ac_agc_setting(wl, t, &p[1], 0,
+	b67_phy_ac_agc_setting(wl, t, &p[1],
+			       t->is_2g && t->mhz == 40 ? 0x0004 : 0,
 			       t->rbw->radio_0b6_2);
 	b67_phy_ac_agc_end(wl, t);
 }
