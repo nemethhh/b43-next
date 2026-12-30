@@ -331,7 +331,9 @@ static bool b43_radar_toned(const struct b43_radar *r, unsigned int i)
  * Whether the pulses at interval pri up to the newest are a train of type t.
  * Pulses of a busy network are at even distances now and then. So where a
  * chip has its own, lower share of the counts:
- * - three pulses must be alike, or 4 are needed;
+ * - three pulses must be alike and the only ones on their frequency since the
+ *   first of them, or 4 are needed. An MT7925 station that joins or leaves
+ *   sends rows of pulses 215 us apart, and three of one row matched ETSI 1;
  * - there are not more pulses of the type's width beside the train than on
  *   it, times the intervals of the type: the check of ath's
  *   pseq_handler_check_detection() (dfs_pri_detector.c);
@@ -347,6 +349,7 @@ static bool b43_radar_train(const struct b43_radar *r,
 	u32 span = B43_RADAR_US((u32)t->burst_ms * 1000) + B43_RADAR_TOL;
 	unsigned int i, count = 1, count_falses = 0, alike = 1;
 	bool lone = !r->skip_toned || !b43_radar_toned(r, 0);
+	bool others = false;
 	u32 last = 0;
 
 	for (i = 1; i < r->n; i++) {
@@ -363,6 +366,9 @@ static bool b43_radar_train(const struct b43_radar *r,
 			if (q->width >= b43_radar_wmin(r, t) &&
 			    q->width <= t->wmax)
 				count_falses++;
+			if (abs_diff(q->offset, p->offset) <=
+			    B43_RADAR_ALIKE_OFFSET)
+				others = true;
 			continue;
 		}
 		last = k;
@@ -371,7 +377,9 @@ static bool b43_radar_train(const struct b43_radar *r,
 			alike++;
 		if (!lone)
 			lone = !b43_radar_toned(r, i);
-		if ((alike < need && count <= need) || !lone)
+		if (count <= need && (alike < need || (!any && others)))
+			continue;
+		if (!lone)
 			continue;
 		if (!r->need_pct)
 			return true;
