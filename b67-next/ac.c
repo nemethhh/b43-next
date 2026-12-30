@@ -208,7 +208,7 @@ static struct ieee80211_rate b67_ac_rates_2g[] = {
 static ushort modparam_ac_chanspec[2];
 module_param_array_named(ac_chanspec, modparam_ac_chanspec, ushort, NULL,
 			 0444);
-MODULE_PARM_DESC(ac_chanspec, "BCM4366c0: the first chanspec of each bus, and with it its band: 0x1001 to 0x100c for 2.4 GHz (default: the first channel of the band that the board's device ID and ieee80211-freq-limit leave; 0xd024, 36/20, when they leave both)");
+MODULE_PARM_DESC(ac_chanspec, "BCM4366c0: the first chanspec of each bus, and with it its band: 0x1001 to 0x100d for 2.4 GHz (default: the first channel of the band that the board's device ID and ieee80211-freq-limit leave; 0xd024, 36/20, when they leave both)");
 
 static bool modparam_ac_txbf = true;
 module_param_named(ac_txbf, modparam_ac_txbf, bool, 0444);

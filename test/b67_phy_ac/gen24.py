@@ -23,10 +23,10 @@ generation fails.
 
 The ups of an OPS after --rows give only their chanspecs' rows: the 'row'
 items and the DERIVED check. Trace G2 is such a capture: the RT-AC86U's
-firmware 10.10.122.20 on 12 and the 40 MHz centre 10, which 10.28.2
-refuses. Its row items are equal to those of A and D on every chanspec that
-both have; its tables and bandwidth items are not (another firmware and
-board).
+firmware 10.10.122.20 on 12, 13 and the 40 MHz centres 10 and 11, which
+10.28.2 refuses. Its row items are equal to those of A and D on every
+chanspec that both have; its tables and bandwidth items are not (another
+firmware and board).
 """
 import sys
 

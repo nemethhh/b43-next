@@ -72,6 +72,7 @@
 
 #define B67_PHY_AC_POLL_LIMIT	1000
 #define B67_PHY_AC_ESTPWR_CELLS	128
+#define B67_PHY_AC_CHANSPEC_13	0x100d	/* 2.4 GHz, 13 at 20 MHz */
 
 /* The microcode 1128.17924 has 16 blocks in the PSM-X's shared memory */
 #define B67_AC_UCODE_PATCH_16	17924
@@ -1469,10 +1470,23 @@ static void b67_phy_ac_chan_tables(struct b67_wl *wl,
 		{ 0x00f2, 0x0c77 }, { 0x00f3, 0x00a9 }, { 0x00f4, 0x0003 },
 		{ 0x00f5, 0x0082 },
 	};
+	/*
+	 * Inference: the OFDM frames' low-pass filter for the band's upper
+	 * edge. Read as three (a1, a2) pairs in 1/1024 at 40 MHz, it is flat
+	 * over a 20 MHz channel's tones and 20 dB down at 11 MHz.
+	 */
+	static const u16 edge[][2] = {
+		{ 0x00b0, 0x0f6b }, { 0x00b1, 0x0339 }, { 0x00b2, 0x0002 },
+		{ 0x00b3, 0x0e29 }, { 0x00b4, 0x01e5 }, { 0x00b5, 0x0003 },
+		{ 0x00b6, 0x0cb2 }, { 0x00b7, 0x00f0 }, { 0x00b8, 0x0003 },
+		{ 0x00b9, 0x0054 },
+	};
 
 	b67_phy_rewrite(wl, B67_PHY_AC_RFSEQ_CORES);
 	b67_phy_rewrite(wl, 0x03a9);
 	b67_phy_write_list(wl, 0, regs, ARRAY_SIZE(regs));
+	if (t->chanspec == B67_PHY_AC_CHANSPEC_13)
+		b67_phy_write_list(wl, 0, edge, ARRAY_SIZE(edge));
 	b67_phy_ac_tbl_lock(wl);
 	b67_phy_ac_rpcal_load(wl, t);
 	b67_phy_ac_tbl_unlock(wl);
@@ -3657,7 +3671,7 @@ static const struct b67_phy_ac_chan *b67_phy_ac_find(u16 chanspec)
 }
 
 /*
- * The 2.4 GHz row of @chanspec: rows of 1 to 12, and of the centres 3 to 10
+ * The 2.4 GHz row of @chanspec: rows of 1 to 13, and of the centres 3 to 11
  * at 40 MHz. Both sidebands of a centre have one row.
  */
 static const struct b67_ac_chan_2g *b67_phy_ac_find_2g(u16 chanspec)
@@ -3773,6 +3787,9 @@ int b67_phy_ac_switch_chanspec(struct b67_wl *wl, u16 chanspec)
 	    (b67_chanspec_bw(chanspec) && !w160) ||
 	    (b67_chanspec_bw(wl->ac.chanspec) && !was160) ||
 	    b67_chanspec_2g(chanspec) != b67_chanspec_2g(wl->ac.chanspec))
+		return -EOPNOTSUPP;
+	/* Only a reset takes channel 13's filter away */
+	if (wl->ac.chanspec == B67_PHY_AC_CHANSPEC_13)
 		return -EOPNOTSUPP;
 	return b67_phy_ac_tuned(wl, b67_phy_ac_program(wl, chanspec, true));
 }

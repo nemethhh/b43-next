@@ -194,14 +194,14 @@ CALS_24_D := 1002:3467c:410e1 1003:6ec13:7b68a 1004:a84e0:b4b0d \
 	     1909:49fa2c:4ac67f 1904:4da2be:4e6415 1006:11b95d:1283d4
 
 # Trace G2 of the RT-AC86U's own firmware 10.10.122.20 on its 2.4 GHz radio,
-# in the file EFW24_G2 names: the ups of 12/20, 8+/40 and 12-/40, which
-# 10.28.2 refuses, as above. make gen24 takes only their rows: on the
-# chanspecs of A and D, G2 has the same rows, but other tables (another
-# firmware and board). Not channel 13: there the firmware writes PHY 0x00b0
-# to 0x00b9 too, whose meaning is not known
+# in the file EFW24_G2 names: the ups of 12/20, 13/20, 8+/40, 12-/40, 9+/40
+# and 13-/40, which 10.28.2 refuses, as above. make gen24 takes only their
+# rows: on the chanspecs of A and D, G2 has the same rows, but other tables
+# (another firmware and board)
 EFW24_G2 ?=
-UPS_24_G2 := 100c:100b:c952a:d5bb1 180a:100d:134867:140ed9 \
-	     190a:180a:16ac1e:177357
+UPS_24_G2 := 100c:100b:c952a:d5bb1 100d:100c:ffcaa:10c339 \
+	     180a:100d:134867:140ed9 190a:180a:16ac1e:177357 \
+	     180b:190a:1a2a1d:1af094 190b:180b:1d7f5e:1e469b
 
 # Trace E of the same firmware and board, in the file EFW24_E names: a
 # station's passive scans of 1 to 11. Its switches, from the chanspec's
